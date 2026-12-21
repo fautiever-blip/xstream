@@ -94,7 +94,11 @@ class Store:
         now = int(time.time())
         with self.db() as conn:
             active = conn.execute(
-                "SELECT COUNT(*) FROM devices WHERE enabled=1 AND last_seen>=?", (now - 120,)
+                """SELECT COUNT(*) FROM devices d
+                   JOIN users u ON d.user_id=u.id
+                   JOIN subscriptions s ON d.user_id=s.user_id
+                   WHERE d.enabled=1 AND u.enabled=1 AND s.enabled=1 AND d.last_seen>=?
+                   AND (s.expires_on IS NULL OR s.expires_on>=date('now'))""", (now - 120,)
             ).fetchone()[0]
             events = conn.execute(
                 "SELECT name, COUNT(*) FROM events WHERE ts>=? GROUP BY name", (now - 1800,)

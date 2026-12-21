@@ -90,3 +90,4 @@ class PlatformTest(TestCase):
                     assert device["token"] not in json.dumps(stats)
                     assert client.put(f"/api/v1/admin/devices/{device['id']}", headers=admin, json={"enabled": False}).status_code == 204
                     assert client.post("/api/v1/events", headers=auth, json=event).status_code == 401
+                    assert client.get("/api/v1/admin/overview", headers=admin).json()["local"]["devicesActive2m"] == 0
