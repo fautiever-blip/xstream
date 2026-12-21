@@ -17,3 +17,10 @@ button,input,select{font:inherit;padding:10px 12px;min-height:48px;border:1px so
 #message{position:fixed;bottom:18px;right:18px;max-width:calc(100% - 36px);padding:12px 18px;background:var(--panel);border-top:3px solid var(--ok)}#message:empty{display:none}#message.error{border-color:var(--error)}
 #issued{padding:12px;background:var(--panel);margin-bottom:12px}#device-key{width:min(100%,380px)}
 @media(max-width:560px){header{min-height:60px;flex-wrap:wrap}header img{width:108px}.row{align-items:stretch}.row>.name{flex-basis:100%}.row input:not([type=checkbox]){max-width:100%}}
+
+.admin-shell{display:grid;grid-template-columns:220px minmax(0,1fr);gap:clamp(26px,5vw,68px);align-items:start}
+.sidebar{position:sticky;top:20px}.sidebar nav{padding:0;border:0;display:grid;gap:5px}
+.sidebar a{padding:10px 15px;text-decoration:none;color:#cbcbcD;border-left:4px solid transparent}
+.sidebar a:hover{background:var(--panel)}.sidebar a[aria-current=page]{background:#370e1b;border-left-color:var(--action);color:var(--fg);font-weight:700}
+.workspace{min-width:0}.intro p{margin-top:8px}.pagination{display:flex;justify-content:flex-end;gap:12px;margin-top:18px}
+@media(max-width:740px){.admin-shell{grid-template-columns:1fr;gap:20px}.sidebar{position:static}.sidebar nav{grid-template-columns:repeat(auto-fit,minmax(125px,1fr))}}

@@ -1,18 +1,16 @@
 #!/bin/sh
 set -eu
-add_rule() {
-    /usr/sbin/iptables -w -t nat -C PREROUTING -i eth0 -p tcp --dport 80 -m comment --comment xstream-platform-edge -j REDIRECT --to-ports 8088 "$@"
+rule() {
+    action=$1
+    port=$2
+    target=$3
+    /usr/sbin/iptables -w -t nat "$action" PREROUTING -i eth0 -p tcp --dport "$port" -m comment --comment xstream-platform-edge -j REDIRECT --to-ports "$target"
 }
-case "${1:-}" in
-    enable)
-        if ! add_rule 2>/dev/null; then
-            /usr/sbin/iptables -w -t nat -I PREROUTING 1 -i eth0 -p tcp --dport 80 -m comment --comment xstream-platform-edge -j REDIRECT --to-ports 8088
-        fi
-        ;;
-    disable)
-        if add_rule 2>/dev/null; then
-            /usr/sbin/iptables -w -t nat -D PREROUTING -i eth0 -p tcp --dport 80 -m comment --comment xstream-platform-edge -j REDIRECT --to-ports 8088
-        fi
-        ;;
-    *) exit 2 ;;
-esac
+for mapping in '80 8088' '443 8443'; do
+    set -- "$1" $mapping
+    case "$1" in
+        enable) if ! rule -C "$2" "$3" 2>/dev/null; then rule -A "$2" "$3"; fi ;;
+        disable) if rule -C "$2" "$3" 2>/dev/null; then rule -D "$2" "$3"; fi ;;
+        *) exit 2 ;;
+    esac
+done

@@ -6,25 +6,49 @@
 <body><header><img src="/brand-assets/logo.svg" alt="Xstream"><span>Administración</span><button class="secondary" id="logout" hidden>Cerrar sesión</button></header>
 <main>
 <section id="signin" class="signin"><h1>Acceso al panel</h1><form id="login">
-<label for="key">Clave de administración</label><input id="key" name="key" type="password" autocomplete="off" required minlength="32"><button>Entrar</button></form></section>
+<label for="key">Clave de administración</label><input id="key" name="key" type="password" autocomplete="off" required minlength="8"><button>Entrar</button></form></section>
 <div id="panel" hidden>
-<div class="intro"><h1>Panel de Xstream</h1><p id="sync"></p></div>
-<nav aria-label="Panel"><a href="#actividad">Actividad</a><a href="#usuarios">Usuarios</a><a href="#dispositivos">Dispositivos</a><a href="#catalogo">Catálogo</a></nav>
-<section id="actividad"><h2>Actividad</h2><div class="metrics">
+<div class="admin-shell">
+<aside class="sidebar">
+<nav aria-label="Panel">
+<a href="#inicio" data-tab="inicio">Inicio</a>
+<a href="#analytics" data-tab="analytics">Analytics</a>
+<a href="#usuarios" data-tab="usuarios">Usuarios</a>
+<a href="#dispositivos" data-tab="dispositivos">Dispositivos</a>
+<a href="#catalogo" data-tab="catalogo">Catálogo</a>
+<a href="#peliculas" data-tab="peliculas">Películas</a>
+<a href="#series" data-tab="series">Series</a>
+<a href="#animados" data-tab="animados">Animados</a>
+</nav></aside>
+<div class="workspace">
+<div class="intro"><h1 id="view-title">Inicio</h1><p id="sync"></p></div>
+<section id="inicio" class="admin-view"><h2>Resumen</h2><div class="metrics">
+<article><small>Títulos del catálogo</small><strong id="summary-catalog">—</strong></article>
+<article><small>Usuarios</small><strong id="summary-users">—</strong></article>
+<article><small>Dispositivos vinculados</small><strong id="summary-devices">—</strong></article>
+</div></section>
+<section id="analytics" class="admin-view" hidden><h2>Actividad</h2><div class="metrics">
 <article><small>Dispositivos activos · 2 min</small><strong id="active">—</strong></article>
 <article><small>Inicios de reproducción · 30 min</small><strong id="plays">—</strong></article>
 <article><small>Tiempo medio al primer fotograma</small><strong id="startup">—</strong></article>
 <article><small>Usuarios activos en GA4 · 30 min</small><strong id="ga">—</strong></article>
 </div><p id="ga-status"></p></section>
-<section id="usuarios"><h2>Usuarios y suscripciones</h2>
+<section id="usuarios" class="admin-view" hidden><h2>Usuarios y suscripciones</h2>
 <form id="user" class="fields"><input name="name" aria-label="Nombre de usuario" placeholder="Nombre del usuario" required maxlength="80"><button>Añadir usuario</button></form>
 <div id="user-list" class="list"></div></section>
-<section id="dispositivos"><h2>Dispositivos</h2>
+<section id="dispositivos" class="admin-view" hidden><h2>Dispositivos</h2>
 <form id="device" class="fields"><input name="name" aria-label="Nombre del dispositivo" placeholder="Nombre del televisor" required maxlength="80"><select name="user_id" aria-label="Usuario" required></select>
 <select name="platform" aria-label="Plataforma"><option value="roku">Roku</option><option value="tizen">Samsung Tizen</option><option value="webos">LG webOS</option><option value="android-tv">Android TV</option><option value="tvos">Apple TV</option><option value="pwa">PWA</option><option value="other">Otro</option></select><button>Vincular</button></form>
 <div id="issued" hidden><label for="device-key">Clave del dispositivo</label><input id="device-key" readonly><button type="button" class="secondary" id="hide-key">Ocultar</button></div>
 <div id="device-list" class="list"></div></section>
-<section id="catalogo"><h2>Catálogo</h2>
-<form id="search" class="fields"><input name="q" aria-label="Buscar un título" placeholder="Buscar un título" maxlength="160"><button>Buscar</button></form><div id="titles" class="list"></div></section>
-</div><div id="message" role="status" aria-live="polite"></div>
+<section id="catalogo" class="admin-view" hidden><h2>Explorar títulos</h2>
+<form id="search" class="fields">
+<input name="q" aria-label="Buscar un título" placeholder="Título, reparto o dirección" maxlength="160">
+<select name="genre" aria-label="Género"><option value="">Todos los géneros</option></select>
+<select name="actor" aria-label="Reparto"><option value="">Todo el reparto</option></select>
+<select name="sort" aria-label="Orden"><option value="recent">Recientes</option><option value="name">Nombre</option><option value="score">Puntuación</option></select>
+<button>Buscar</button></form>
+<p id="catalog-status" role="status"></p><div id="titles" class="list"></div>
+<div class="pagination"><button id="previous-page" class="secondary" type="button">Anterior</button><button id="next-page" class="secondary" type="button">Siguiente</button></div>
+</section></div></div></div><div id="message" role="status" aria-live="polite"></div>
 </main></body></html>

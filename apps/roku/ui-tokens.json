@@ -1,0 +1,87 @@
+{
+  "product": "Xstream",
+  "platform": "Roku SceneGraph",
+  "screen": "anime",
+  "screens": ["anime","movie"],
+  "designVersion": "1.1",
+  "locale": "es",
+  "geometry": "x, y, width, height",
+  "resolution": {
+    "fhd": {"canvas":[1920,1080],"action":[96,53,1726,970],"title":[192,106,1534,866],"scale":1},
+    "hd": {"canvas":[1280,720],"action":[64,35,1150,646],"title":[128,70,1022,578],"scale":0.6666666666666666}
+  },
+  "colors": {
+    "background":"#09090B", "surface":"#19191E", "wine":"#93052B", "activeSurface":"#370E1B",
+    "action":"#D60836", "accent":"#FF365D", "text":"#FAFAFC", "focus":"#FAFAFC",
+    "navigation":"#CBCBD3", "secondary":"#B6B6C1", "positive":"#51DDA7", "negative":"#FF7485",
+    "warning":"#FFCA62", "information":"#7ABEFF", "separator":"#2A2A31"
+  },
+  "typography": {
+    "detail":{"font":"Sora-Bold","fhd":54,"hd":36},
+    "hero":{"font":"Sora-Bold","fhd":48,"hd":32},
+    "shelf":{"font":"Sora-SemiBold","fhd":36,"hd":24},
+    "card":{"font":"Sora-SemiBold","fhd":27,"hd":18},
+    "menu":{"font":"DMSans-Medium","fhd":30,"hd":20},
+    "active":{"font":"DMSans-Bold","fhd":30,"hd":20},
+    "body":{"font":"DMSans-Medium","fhd":27,"hd":18},
+    "action":{"font":"DMSans-SemiBold","fhd":30,"hd":20},
+    "clock":{"font":"DMSans-SemiBold","fhd":36,"hd":24}
+  },
+  "headerFHD": {
+    "logo":[132,91,240,61],"searchIcon":[1095,100,42,42],"searchBaseline":[1150,132],
+    "history":[1311,100,42,42],"bell":[1410,100,42,42],"badge":[1443,106,6],
+    "avatar":[1500,91,60,60],"timeRightBaseline":[1725,134]
+  },
+  "menuFHD": {
+    "x":105,"width":285,"height":72,"iconX":133,"iconSize":45,"labelX":198,"barWidth":6,
+    "entries":[
+      {"name":"Inicio","icon":"house","centerY":243},
+      {"name":"TV en vivo","icon":"television-simple","centerY":327},
+      {"name":"Películas","icon":"film-slate","centerY":411},
+      {"name":"Series","icon":"film-strip","centerY":495},
+      {"name":"Anime","icon":"lightning","centerY":579,"active":true},
+      {"name":"Infantil","icon":"baby","centerY":663},
+      {"name":"Mi lista","icon":"bookmark","centerY":747},
+      {"name":"Ajustes","icon":"gear","centerY":927}
+    ]
+  },
+  "contentFHD":{
+    "featured":{"first":[438,204,672,378],"gap":24,"count":2,"initialFocus":0,"titleInset":30,"titleBaselineFromBottom":75,"metaBaselineFromBottom":28},
+    "compact":{"first":[438,606,324,183],"gap":24,"count":4,"titleInset":17,"titleBaselineFromBottom":21},
+    "shelf":{"first":[438,882,180,255],"gap":18,"count":7,"titleBaseline":[465,849],"focusedOffsetY":-210},
+    "details":{"screen":"series","left":[192,204,480,567],"media":[708,204,1008,567]},
+    "movie":{
+      "left":[192,108,720,411],"titleBaseline":[192,153],"metadataBaseline":[192,205],
+      "valueX":336,"genreY":237,"genreHeight":45,"creditBaselines":[329,381],"synopsisBaselines":[433,469,505],
+      "media":[960,96,768,432],"waitingLogo":[1464,120,240,61],
+      "actions":{"first":[192,543,366,69],"gap":21,"icon":45,"iconGap":12,"radius":5},
+      "selector":{"width":420,"rowHeight":60,"topBar":6,"visibleRows":5},
+      "suggestions":{"titleBaseline":[219,665],"first":[192,684,177,249],"gap":36,"visible":7,"peek":42,
+        "captionBaselineY":966,"scoreSize":[81,39],"ccSize":[45,36],"badgeFont":24}
+    }
+  },
+  "contentHD":{
+    "movie":{
+      "left":[128,72,480,274],"titleBaseline":[128,102],"metadataBaseline":[128,137],
+      "valueX":224,"genreY":158,"genreHeight":30,"creditBaselines":[219,254],"synopsisBaselines":[289,313,337],
+      "media":[640,64,512,288],"waitingLogo":[976,80,160,41],
+      "actions":{"first":[128,362,244,46],"gap":14,"icon":30,"iconGap":8,"radius":3},
+      "selector":{"width":280,"rowHeight":40,"topBar":4,"visibleRows":5},
+      "suggestions":{"titleBaseline":[146,443],"first":[128,456,118,166],"gap":24,"visible":7,"peek":28,
+        "captionBaselineY":644,"scoreSize":[54,26],"ccSize":[30,24],"badgeFont":16}
+    }
+  },
+  "movie":{
+    "initialFocus":"fullscreen","autoplay":false,"previewArt":["stage","poster"],
+    "actions":[
+      {"id":"fullscreen","label":"Pantalla completa","icon":"corners-out"},
+      {"id":"language","label":"Idioma","icon":"subtitles"},
+      {"id":"resolution","label":"Resolución","icon":"arrows-down-up"},
+      {"id":"favorite","label":"Favorito","icon":"star","savedLabel":"En mi lista"}
+    ]
+  },
+  "focus":{"fhd":{"line":5,"gap":4,"radius":12},"hd":{"line":3,"gap":3,"radius":8}},
+  "milliseconds":{"focus":110,"scroll":180,"image":160,"toast":3000},
+  "artwork":{"vertical":"icon","horizontal":"poster","alternate":"stage"},
+  "referenceOnly":true
+}

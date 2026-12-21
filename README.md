@@ -5,6 +5,7 @@ Monorepo privado para la PWA, el panel y los clientes de TV de Xstream. La PWA y
 | Carpeta | Contenido |
 | --- | --- |
 | `apps/pwa` | PWA existente, especificación de marca y referencias de pantallas |
+| `apps/roku` | Cliente SceneGraph, referencia visual y recursos de la UI Roku |
 | `apps/admin` | Panel para catálogo, usuarios, suscripciones, dispositivos y actividad |
 | `services/api` | FastAPI, acceso al catálogo existente, cuentas y telemetría en SQLite |
 | `packages/brand` | Logotipos, símbolo, fuentes y licencias del panel |
@@ -48,3 +49,7 @@ npm run build
 cd services/api
 python -m unittest discover -s tests -p test_platform.py
 ```
+
+## Seguimiento
+
+Consulta la [memoria](docs/MEMORIA.md), el [plan](docs/PLAN.md) y la [instalación en Roku](apps/roku/README.md).

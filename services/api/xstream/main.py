@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from .analytics import realtime
+from .accounts import hash_password, limit as auth_limit, router as accounts_router, setup_accounts
 from .catalog import Catalog
 from .config import CATALOG_DB
 from .store import Store
@@ -70,6 +71,7 @@ def create_app(db=CATALOG_DB, state_db=None):
     @asynccontextmanager
     async def lifespan(app):
         app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
+        setup_accounts(app.state.store)
         app.state.catalog = Catalog(db) if Path(db).is_file() else None
 
         @lru_cache(maxsize=128)
@@ -88,6 +90,7 @@ def create_app(db=CATALOG_DB, state_db=None):
 
     app = FastAPI(title="Xstream", version="1.0.0", lifespan=lifespan)
 
+    app.include_router(accounts_router)
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     browser_origins = [value.strip() for value in os.getenv("XSTREAM_BROWSER_ORIGINS", "").split(",") if value.strip()]
     if browser_origins:
@@ -96,14 +99,23 @@ def create_app(db=CATALOG_DB, state_db=None):
             allow_headers=["Authorization", "Content-Type"], max_age=600,
         )
 
-    def admin(credentials: Credentials):
+    def admin(request: Request, credentials: Credentials):
         key = os.getenv("XSTREAM_ADMIN_TOKEN", "")
         if len(key) < 32:
             raise HTTPException(503, "Administración pendiente de configurar")
-        if not credentials or not secrets.compare_digest(
-            credentials.credentials.encode(), key.encode()
-        ):
-            raise HTTPException(401, "Acceso de administración requerido")
+        candidate = credentials.credentials.encode() if credentials else b""
+        if secrets.compare_digest(candidate, key.encode()):
+            return
+        local_hash = os.getenv("XSTREAM_LOCAL_ADMIN_HASH", "")
+        peer = request.client.host if request.client else ""
+        if candidate and len(candidate) <= 128 and peer in ("127.0.0.1", "::1") and not request.headers.get("x-forwarded-for"):
+            if re.fullmatch(r"[a-f0-9]{32}:[a-f0-9]{128}", local_hash):
+                salt = bytes.fromhex(local_hash.split(":")[0])
+                if secrets.compare_digest(hash_password(credentials.credentials, salt), local_hash):
+                    return
+        if candidate:
+            auth_limit(request, "admin", 12)
+        raise HTTPException(401, "Acceso de administración requerido")
 
     def device(request: Request, credentials: Credentials):
         account = request.app.state.store.device(credentials.credentials) if credentials else None
@@ -140,6 +152,13 @@ def create_app(db=CATALOG_DB, state_db=None):
     @app.get("/api/v1/health")
     def health(request: Request):
         return {"ok": True, "catalogReady": request.app.state.catalog is not None, "version": 1}
+
+    @app.get("/api/v1/runtime")
+    def runtime(request: Request):
+        apex = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
+        edge = os.getenv("XSTREAM_TLS_FALLBACK", apex).rstrip("/")
+        return JSONResponse({"authOrigin": apex if request.url.scheme == "https" else edge},
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/catalog")
     def titles(
@@ -268,9 +287,18 @@ def create_app(db=CATALOG_DB, state_db=None):
                 raise HTTPException(404, "Dispositivo no encontrado")
 
     @app.get("/api/v1/admin/catalog-search", dependencies=operator)
-    def admin_search(request: Request, q: Annotated[str, Query(max_length=160)] = ""):
-        items, total = catalog(request).search(q=q, limit=24)
-        return JSONResponse({"items": items, "total": total}, headers={"Cache-Control": "no-store"})
+    def admin_search(
+        request: Request, q: Annotated[str, Query(max_length=160)] = "",
+        type: Literal["all", "movie", "teleplay"] = "all",
+        sort: Literal["name", "recent", "score"] = "recent",
+        genre: Annotated[str | None, Query(max_length=100)] = None,
+        actor: Annotated[str | None, Query(max_length=100)] = None,
+        limit: Annotated[int, Query(ge=1, le=120)] = 24,
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    ):
+        items, total = catalog(request).search(q, type, sort, limit, offset, genre, actor)
+        return JSONResponse({"items": items, "total": total, "offset": offset, "limit": limit},
+                            headers={"Cache-Control": "no-store"})
 
     @app.put("/api/v1/admin/catalog/{key}", dependencies=operator, status_code=204)
     def edit_catalog(key: str, data: CatalogOverride, request: Request):

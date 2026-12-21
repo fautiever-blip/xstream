@@ -60,6 +60,8 @@ async function refresh(render = false) {
   if (!key || key !== generation) return
   snapshot = data
   const { local, users, devices } = snapshot
+  $('#summary-users').textContent = users.length
+  $('#summary-devices').textContent = devices.length
   $('#active').textContent = local.devicesActive2m
   $('#plays').textContent = local.events30m.play_request ?? 0
   $('#startup').textContent = local.avgStartupMs30m === null ? '—' : local.avgStartupMs30m + ' ms'
@@ -142,6 +144,8 @@ submit('#login', async (data, form) => {
   $('#signin').hidden = true
   $('#panel').hidden = false
   $('#logout').hidden = false
+  showTab()
+  loadFilters().catch(error => notify(error.message, true))
   timer = setInterval(() => refresh().catch(error => notify(error.message, true)), 30000)
 })
 submit('#user', async (data, form) => {
@@ -157,10 +161,75 @@ submit('#device', async data => {
   await refresh(true)
   notify('Dispositivo vinculado')
 })
-submit('#search', async data => {
-  const result = await request('admin/catalog-search?q=' + encodeURIComponent(data.q))
-  $('#titles').replaceChildren(...(result.items.length ? result.items.map(titleRow) : [node('p', 'No se encontraron títulos.')]))
-})
+const sections = {
+  inicio: 'Inicio', analytics: 'Analytics', usuarios: 'Usuarios',
+  dispositivos: 'Dispositivos', catalogo: 'Catálogo', peliculas: 'Películas',
+  series: 'Series', animados: 'Animados',
+}
+const categories = { catalogo: '', peliculas: 'movie', series: 'teleplay', animados: '' }
+let tab = 'inicio'
+let pageOffset = 0
+let generation = 0
+let catalogTotal = 0
+const pageSize = 24
+async function loadFilters() {
+  const [facets, summary] = await Promise.all([
+    request('catalog/facets'), request('catalog?limit=1'),
+  ])
+  $('#summary-catalog').textContent = new Intl.NumberFormat('es').format(summary.total)
+  for (const [name, entries] of Object.entries({ genre: facets.genres, actor: facets.actors })) {
+    const field = $('#search select[name="' + name + '"]')
+    while (field.options.length > 1) field.remove(1)
+    for (const item of entries) field.add(new Option(item.name, item.name))
+  }
+  const genre = $('#search select[name="genre"]')
+  if (![...genre.options].some(o => o.value === 'Animation')) genre.add(new Option('Animación', 'Animation'))
+  if (tab === 'animados') genre.value = 'Animation'
+}
+function showTab() {
+  tab = Object.hasOwn(sections, location.hash.slice(1)) ? location.hash.slice(1) : 'inicio'
+  $('#view-title').textContent = sections[tab]
+  const isCatalog = Object.hasOwn(categories, tab)
+  for (const section of document.querySelectorAll('.admin-view')) {
+    section.hidden = section.id !== (isCatalog ? 'catalogo' : tab)
+  }
+  for (const link of document.querySelectorAll('.sidebar a')) {
+    if (link.dataset.tab === tab) link.setAttribute('aria-current', 'page')
+    else link.removeAttribute('aria-current')
+  }
+  if (isCatalog && key) {
+    pageOffset = 0
+    $('#search').reset()
+    $('#search select[name="genre"]').value = tab === 'animados' ? 'Animation' : ''
+    showPage().catch(error => notify(error.message, true))
+  }
+}
+async function showPage() {
+  const current = ++generation
+  const filters = new FormData($('#search'))
+  const query = new URLSearchParams({ limit: String(pageSize), offset: String(pageOffset) })
+  if (categories[tab]) query.set('type', categories[tab])
+  for (const [name, value] of filters) if (value) query.set(name, String(value))
+  if (tab === 'animados' && !query.has('genre')) query.set('genre', 'Animation')
+  $('#catalog-status').textContent = 'Cargando catálogo…'
+  const result = await request('admin/catalog-search?' + query)
+  if (current !== generation || !key) return
+  catalogTotal = result.total
+  $('#catalog-status').textContent = result.total
+    ? (result.offset + 1) + '–' + (result.offset + result.items.length) + ' de ' + new Intl.NumberFormat('es').format(result.total)
+    : 'No se encontraron títulos.'
+  $('#titles').replaceChildren(...result.items.map(titleRow))
+  $('#previous-page').disabled = pageOffset === 0
+  $('#next-page').disabled = pageOffset + pageSize >= catalogTotal
+}
+submit('#search', async () => { pageOffset = 0; await showPage() })
+for (const [id, shift] of [['#previous-page', -pageSize], ['#next-page', pageSize]]) {
+  $(id).addEventListener('click', () => {
+    pageOffset = Math.max(0, pageOffset + shift)
+    showPage().catch(err => notify(err.message, true))
+  })
+}
+window.addEventListener('hashchange', () => { if (key) showTab() })
 function hideKey() {
   $('#device-key').value = ''
   $('#issued').hidden = true

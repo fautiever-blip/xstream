@@ -15,7 +15,7 @@
 	header X-Content-Type-Options nosniff
 	@v1 path /api/v1/*
 	handle @v1 {
-		reverse_proxy 127.0.0.1:8090
+		reverse_proxy 127.0.0.1:8091
 	}
 	@legacy path /api/* /hls/* /hls_h264/* /seg/* /seg_h264/*
 	handle @legacy {
@@ -39,7 +39,7 @@
 }
 
 http://:8088 {
-	@sensitive path /admin /admin/* /brand-assets/* /api/v1/admin/* /api/v1/events /api/v1/playback/*
+	@sensitive path /admin /admin/* /brand-assets/* /api/v1/admin/* /api/v1/events /api/v1/playback/* /api/v1/accounts/* /api/v1/roku-links /api/v1/roku-links/*
 	handle @sensitive {
 		respond 404
 	}
@@ -49,11 +49,12 @@ http://:8088 {
 }
 
 https://ogcorps.com:8443 {
+	header X-Xstream-Origin-TLS enabled
 	tls /var/lib/xstream-platform/tls/fullchain.pem /var/lib/xstream-platform/tls/privkey.pem
 	@admin path /admin /admin/* /brand-assets/* /api/v1/admin/*
 	handle @admin {
 		header Cache-Control "no-store"
-		reverse_proxy 127.0.0.1:8090
+		reverse_proxy 127.0.0.1:8091
 	}
 	handle {
 		import public_xstream

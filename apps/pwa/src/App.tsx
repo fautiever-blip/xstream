@@ -1,3 +1,4 @@
+import AccountLink from './AccountLink'
 import { getDeviceKey, saveDeviceKey, recordDeviceEvent } from './api'
 import { Select } from './Select'
 import { useState, useEffect, useRef, lazy, Suspense } from 'react'
@@ -170,6 +171,7 @@ function Account() {
           <Avatar index={settings.avatar} />
           <h2>{settings.name}</h2>
           <p>Perfil local · Este dispositivo</p>
+          <a href="#/acceso">Iniciar sesión o registrarme</a>
           <a href="#/lista">
             Mi lista <b>{list.length}</b>
           </a>
@@ -377,6 +379,8 @@ export default function App() {
           <Suspense fallback={<Loader />}>
             {route === 'tv' ? (
               <Live favoritesOnly={slug === 'favoritos'} channelId={slug || ''} />
+            ) : route === 'vincular' || route === 'acceso' ? (
+              <AccountLink code={route === 'vincular' ? slug : undefined} />
             ) : route === 'cuenta' ? (
               <Account />
             ) : route === 'marca' ? (

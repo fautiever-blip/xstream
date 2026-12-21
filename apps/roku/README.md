@@ -1,19 +1,12 @@
 # Xstream para Roku
 
-Primer cliente SceneGraph para el catálogo compartido de Xstream. La lista usa páginas de 24, con películas y series. Usa el logotipo de Xstream, Sora y la paleta de la guía. La vista de series reproduce el episodio 1 en esta versión.
+La versión 0.2 usa el diseño adjunto de Xstream. Empieza en Inicio y ofrece Películas, Series, Animados, Infantil, Mi lista y Ajustes. El catálogo usa `https://ogcorps.com/api/v1/catalog` y carga páginas de 13 títulos. La ficha usa los artes del catálogo y controla HLS H.264 de 720p con el reproductor nativo.
 
-- Catálogo HTTPS `https://ogcorps.com/api/v1/catalog`
-- Vinculación, reproducción y actividad con la API segura en `https://ogcorps.com:8443`
-- Reproducción HLS H.264 a 720p, con las listas y segmentos que entrega el servicio existente
+## Instalar y probar
 
-Crea un dispositivo Roku para un usuario con suscripción activa en el panel. Pulsa ✱ en el mando, abre **Vincular este Roku** e introduce la clave del dispositivo. El paquete no incluye claves.
+1. Abre el instalador del Roku en modo desarrollador e inicia sesión como `rokudev`.
+2. Carga el ZIP con el manifiesto y las carpetas de SceneGraph en la raíz. [Instalador de Roku](https://developer.roku.com/dev/docs/developer-setup).
+3. En Xstream pulsa ✱ o abre Ajustes. Escanea el QR con la cámara del iPhone, entra a la PWA y acepta la vinculación. Prueba una película y un episodio.
+4. En el catálogo usa las flechas para mover el foco, OK para abrir la ficha y avance/retroceso rápido para recorrer páginas. Durante el vídeo, usa los controles nativos y pulsa Atrás para volver.
 
-Para prueba en un televisor, activa el modo desarrollador e instala el ZIP en el **Development Application Installer** del Roku. El ZIP debe tener `manifest`, `components`, `source`, `images` y `fonts` en su raíz. [Guía oficial de Roku](https://developer.roku.com/dev/docs/dev-tools).
-
-Controles de catálogo con el mando:
-
-- Arriba y abajo recorren la lista.
-- Izquierda y derecha alternan películas y series.
-- OK reproduce o selecciona la página siguiente.
-- Atrás vuelve al catálogo desde el vídeo.
-- ✱ abre la vinculación del dispositivo.
+El Roku pregunta al dominio principal por el origen seguro para autenticación. Mientras Cloudflare llegue al VPS por HTTP en el dominio principal, se usa HTTPS en 8443 para el QR y las solicitudes con clave. El catálogo y las listas y segmentos HLS siguen en el dominio principal.

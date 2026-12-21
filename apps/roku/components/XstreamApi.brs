@@ -7,7 +7,7 @@ sub request()
     transfer = CreateObject("roUrlTransfer")
     transfer.SetMessagePort(port)
     transfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
-    transfer.SetUrl(m.top.url)
+    transfer.SetUrl(m.top.url + transfer.Escape(m.top.query))
     transfer.AddHeader("Accept", "application/json")
     if m.top.bearer <> "" then transfer.AddHeader("Authorization", "Bearer " + m.top.bearer)
     if m.top.jsonBody <> ""
