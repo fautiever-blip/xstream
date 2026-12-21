@@ -1,0 +1,284 @@
+import os
+import re
+import secrets
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, StringConstraints
+
+from .analytics import realtime
+from .catalog import Catalog
+from .config import CATALOG_DB
+from .store import Store
+
+ROOT = Path(__file__).resolve().parents[3]
+auth = HTTPBearer(auto_error=False)
+Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(auth)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Platform = Literal["pwa", "roku", "tizen", "webos", "android-tv", "tvos", "other"]
+
+
+class UserInput(BaseModel):
+    name: Name
+    enabled: bool = True
+
+
+class SubscriptionInput(BaseModel):
+    plan: Name
+    expires_on: date | None = None
+    enabled: bool = True
+
+
+class DeviceInput(BaseModel):
+    name: Name
+    user_id: int
+    platform: Platform
+
+
+class Toggle(BaseModel):
+    enabled: bool
+
+
+class CatalogOverride(BaseModel):
+    featured: bool = False
+    hidden: bool = False
+
+
+class Event(BaseModel):
+    name: Literal["heartbeat", "play_request", "first_frame", "play_error", "play_end"]
+    startup_ms: Annotated[int, Field(ge=0, le=180000)] | None = None
+
+
+class Playback(BaseModel):
+    episode: Annotated[int, Field(ge=1, le=10000)] = 1
+    quality: Literal["720", "1080"] = "720"
+    retry: bool = False
+
+
+def create_app(db=CATALOG_DB, state_db=None):
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
+        app.state.catalog = Catalog(db) if Path(db).is_file() else None
+
+        @lru_cache(maxsize=128)
+        def cached_page(q, kind, sort, limit, offset, genre, actor, hidden):
+            return app.state.catalog.search(q, kind, sort, limit, offset, genre, actor, hidden)
+
+        app.state.catalog_page = cached_page
+        upstream = os.getenv("XSTREAM_LEGACY_ORIGIN", "http://127.0.0.1:8081")
+        async with httpx.AsyncClient(base_url=upstream, timeout=httpx.Timeout(95, connect=3)) as client:
+            app.state.upstream = client
+            try:
+                yield
+            finally:
+                if app.state.catalog:
+                    app.state.catalog.close()
+
+    app = FastAPI(title="Xstream", version="1.0.0", lifespan=lifespan)
+
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
+
+    def admin(credentials: Credentials):
+        key = os.getenv("XSTREAM_ADMIN_TOKEN", "")
+        if len(key) < 32:
+            raise HTTPException(503, "Administración pendiente de configurar")
+        if not credentials or not secrets.compare_digest(
+            credentials.credentials.encode(), key.encode()
+        ):
+            raise HTTPException(401, "Acceso de administración requerido")
+
+    def device(request: Request, credentials: Credentials):
+        account = request.app.state.store.device(credentials.credentials) if credentials else None
+        if not account:
+            raise HTTPException(401, "Dispositivo o suscripción inactivos")
+        return account
+
+    def catalog(request):
+        if request.app.state.catalog is None:
+            raise HTTPException(503, "Catálogo pendiente de configurar")
+        return request.app.state.catalog
+
+    def overrides(request):
+        with request.app.state.store.db() as conn:
+            return {r["content_id"]: dict(r) for r in conn.execute("SELECT * FROM catalog_overrides")}
+
+    def content_id(value):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+            raise HTTPException(404, "Título no disponible")
+        return value
+
+    async def legacy(request, path, method="GET", params=None):
+        try:
+            result = await request.app.state.upstream.request(method, path, params=params)
+        except httpx.RequestError as exc:
+            raise HTTPException(502, "Servicio de reproducción o TV no disponible") from exc
+        if result.status_code != 200:
+            code = result.status_code if result.status_code in (400, 404, 429) else 502
+            raise HTTPException(code, "El servicio de origen no pudo completar la solicitud")
+        return result.json()
+
+    operator = [Depends(admin)]
+
+    @app.get("/api/v1/health")
+    def health(request: Request):
+        return {"ok": True, "catalogReady": request.app.state.catalog is not None, "version": 1}
+
+    @app.get("/api/v1/catalog")
+    def titles(
+        request: Request, response: Response, q: Annotated[str, Query(max_length=160)] = "",
+        type: Literal["all", "movie", "teleplay", "series"] = "all",
+        sort: Literal["name", "recent", "score"] = "recent",
+        genre: Annotated[str | None, Query(max_length=100)] = None,
+        actor: Annotated[str | None, Query(max_length=100)] = None,
+        limit: Annotated[int, Query(ge=1, le=120)] = 24,
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    ):
+        flags = overrides(request)
+        hidden = frozenset(k for k, v in flags.items() if v["hidden"])
+        kind = "teleplay" if type == "series" else type
+        catalog(request)
+        if q.strip():
+            items, total = request.app.state.catalog.search(q, kind, sort, limit, offset, genre, actor, hidden)
+        else:
+            items, total = request.app.state.catalog_page("", kind, sort, limit, offset, genre, actor, hidden)
+        response.headers["Cache-Control"] = "public, max-age=30"
+        return {"items": items, "total": total, "limit": limit, "offset": offset, "source": "full"}
+
+    @app.get("/api/v1/catalog/featured")
+    def featured(request: Request):
+        cat = catalog(request)
+        items = [
+            cat.get_item(key) for key, flag in overrides(request).items()
+            if flag["featured"] and not flag["hidden"]
+        ]
+        return {"items": [item for item in items if item]}
+
+    @app.get("/api/v1/catalog/facets")
+    def facets(request: Request):
+        cat = catalog(request)
+        return {"genres": cat.get_genres(), "actors": cat.get_actors(200)}
+
+    @app.get("/api/v1/catalog/{key}")
+    def detail(key: str, request: Request):
+        item = catalog(request).get_item(content_id(key))
+        if item is None or overrides(request).get(key, {}).get("hidden"):
+            raise HTTPException(404, "Título no disponible")
+        return {"item": item}
+
+    @app.get("/api/v1/live")
+    async def live(
+        request: Request, q: Annotated[str, Query(max_length=100)] = "",
+        limit: Annotated[int, Query(ge=1, le=120)] = 36,
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    ):
+        return await legacy(request, "/api/live", params={"q": q, "limit": limit, "offset": offset})
+
+    @app.post("/api/v1/playback/{key}", dependencies=[Depends(device)])
+    async def playback(key: str, data: Playback, request: Request):
+        content_id(key)
+        if overrides(request).get(key, {}).get("hidden"):
+            raise HTTPException(404, "Título no disponible")
+        session = await legacy(request, f"/api/play/{key}", "POST", {
+            "quality": data.quality, "episode": data.episode, "force": int(data.retry),
+        })
+        return JSONResponse(session, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/events", status_code=204)
+    def event(data: Event, request: Request, account=Depends(device)):
+        if not request.app.state.store.save_event(account["id"], data.name, data.startup_ms):
+            raise HTTPException(429, "Demasiados eventos")
+        return Response(status_code=204)
+
+    @app.get("/api/v1/admin/overview", dependencies=operator)
+    def overview(request: Request):
+        store = request.app.state.store
+        with store.db() as conn:
+            users = [dict(r) for r in conn.execute("""
+                SELECT u.id,u.name,u.enabled,s.plan,s.enabled AS subscribed,s.expires_on
+                FROM users u LEFT JOIN subscriptions s ON u.id=s.user_id ORDER BY u.id
+            """)]
+            devices = [dict(r) for r in conn.execute("""
+                SELECT id,user_id,name,platform,enabled,last_seen FROM devices ORDER BY id
+            """)]
+        return JSONResponse(
+            {"users": users, "devices": devices, "local": store.stats(), "catalog": overrides(request)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/admin/analytics", dependencies=operator)
+    def analytics():
+        return JSONResponse(realtime(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/admin/users", dependencies=operator, status_code=201)
+    def create_user(data: UserInput, request: Request):
+        with request.app.state.store.db() as conn:
+            user = conn.execute("INSERT INTO users(name,enabled) VALUES(?,?)", (data.name, data.enabled))
+            return {"id": user.lastrowid}
+
+    @app.put("/api/v1/admin/users/{key}", dependencies=operator, status_code=204)
+    def update_user(key: int, data: UserInput, request: Request):
+        with request.app.state.store.db() as conn:
+            if not conn.execute("UPDATE users SET name=?,enabled=? WHERE id=?", (
+                data.name, data.enabled, key,
+            )).rowcount:
+                raise HTTPException(404, "Usuario no encontrado")
+
+    @app.put("/api/v1/admin/users/{key}/subscription", dependencies=operator, status_code=204)
+    def subscription(key: int, data: SubscriptionInput, request: Request):
+        try:
+            with request.app.state.store.db() as conn:
+                conn.execute("""
+                    INSERT INTO subscriptions VALUES(?,?,?,?)
+                    ON CONFLICT(user_id) DO UPDATE SET plan=excluded.plan,
+                        expires_on=excluded.expires_on, enabled=excluded.enabled
+                """, (key, data.plan, data.expires_on, data.enabled))
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(404, "Usuario no encontrado") from exc
+
+    @app.post("/api/v1/admin/devices", dependencies=operator, status_code=201)
+    def create_device(data: DeviceInput, request: Request):
+        try:
+            key, token = request.app.state.store.add_device(data.user_id, data.name, data.platform)
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(404, "Usuario no encontrado") from exc
+        return JSONResponse({"id": key, "token": token}, status_code=201, headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/v1/admin/devices/{key}", dependencies=operator, status_code=204)
+    def update_device(key: int, data: Toggle, request: Request):
+        with request.app.state.store.db() as conn:
+            if not conn.execute("UPDATE devices SET enabled=? WHERE id=?", (data.enabled, key)).rowcount:
+                raise HTTPException(404, "Dispositivo no encontrado")
+
+    @app.get("/api/v1/admin/catalog-search", dependencies=operator)
+    def admin_search(request: Request, q: Annotated[str, Query(max_length=160)] = ""):
+        items, total = catalog(request).search(q=q, limit=24)
+        return JSONResponse({"items": items, "total": total}, headers={"Cache-Control": "no-store"})
+
+    @app.put("/api/v1/admin/catalog/{key}", dependencies=operator, status_code=204)
+    def edit_catalog(key: str, data: CatalogOverride, request: Request):
+        if catalog(request).get_item(content_id(key)) is None:
+            raise HTTPException(404, "Título no encontrado")
+        with request.app.state.store.db() as conn:
+            conn.execute("""
+                INSERT INTO catalog_overrides VALUES(?,?,?) ON CONFLICT(content_id)
+                DO UPDATE SET featured=excluded.featured,hidden=excluded.hidden
+            """, (key, data.featured, data.hidden))
+
+    if (ROOT / "apps/admin").is_dir():
+        app.mount("/admin", StaticFiles(directory=ROOT / "apps/admin", html=True), name="admin")
+        app.mount("/brand-assets", StaticFiles(directory=ROOT / "packages/brand"), name="brand")
+    return app
+
+
+app = create_app()

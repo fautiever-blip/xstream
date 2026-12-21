@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict'
+import { frames, images } from '../src/artwork.ts'
+import { existsSync, readFileSync } from 'node:fs'
+const brandOnly = process.argv.includes('--brand-only')
+const read = (p) => readFileSync(p, 'utf8')
+const items = JSON.parse(read('src/selection.json'))
+const movies = items.filter((item) => item.programType === 'movie')
+for (const film of movies) {
+  assert.equal(images(film, 'icon')[0], film.posterList.find((p) => p.fileType === 'icon')?.fileUrl)
+  const wide = frames(film, 'poster')
+  assert.equal(wide[0]?.type, 'poster')
+  assert.ok(!images(film, 'icon').some((src) => wide.some((img) => img.url === src)))
+  assert.equal(
+    frames(film).filter((f) => f.type === 'stage').length,
+    film.posterList.filter((p) => p.fileType === 'stage').length,
+  )
+}
+for (const film of items.slice(0, 3)) {
+  const poster = frames(film, 'poster')[0]
+  assert.ok(poster.backup && (brandOnly || existsSync('public' + poster.url)))
+}
+const one = { fileType: 'stage', fileUrl: 'https://example.com/s.jpg', size: '100*100' }
+const sample = {
+  contentId: 'abc',
+  programType: 'movie',
+  posterList: [one, one, { fileType: 'poster', fileUrl: 'https://example.com/p.jpg' }],
+}
+assert.deepEqual(images(sample, 'icon'), [])
+assert.deepEqual(
+  frames(sample).map((f) => f.type),
+  ['stage', 'poster'],
+)
+assert.deepEqual(images({ ...sample, posterList: [one] }, 'poster'), [one.fileUrl])
+assert.deepEqual(frames({ ...sample, posterList: [] }), [])
+console.log(movies.length, 'películas verificadas con sus recursos de Xuper.')
+const icons = JSON.parse(read('src/icons.json'))
+const sprite = read('public/icons.svg')
+for (const page of ['App', 'Browse', 'Brand', 'Details', 'LivePlayer']) {
+  assert.doesNotMatch(read('src/' + page + '.tsx'), /<select\b/, 'Selector nativo en ' + page)
+}
+const signals = JSON.parse(read('public/live-sources.json'))
+for (const [code, entry] of Object.entries(signals)) {
+  assert.ok(code.trim() && entry.name?.trim())
+  assert.match(entry.url, /^(https:\/\/|\/(?!\/))/)
+  if (entry.url.includes('canaloncelive.tv') || entry.url.includes('dwstream104'))
+    assert.equal(entry.localOnly, true)
+}
+assert.equal(new Set(items.map((x) => x.contentId)).size, items.length)
+assert.equal(new Set(icons).size, icons.length)
+for (const i of items) {
+  assert.match(i.contentId, /^[a-f0-9]{32}$/i)
+  if (!brandOnly) assert.ok(existsSync('public/art/' + i.art + '.webp'))
+}
+for (const i of icons)
+  for (const variant of ['solid', 'duo', 'depth']) {
+    assert.ok(sprite.includes('id="' + i + '-' + variant + '"'))
+    assert.ok(existsSync('public/icons/' + variant + '/' + i + '.svg'))
+  }
+const manifest = JSON.parse(read('public/manifest.webmanifest'))
+for (const i of manifest.icons) assert.ok(existsSync('public' + i.src))
+assert.ok(manifest.display === 'standalone')
+console.log(items.length + ' títulos, ' + icons.length * 3 + ' variantes SVG y manifiesto verificados.')
+if (brandOnly) process.exit(0)
+if (process.argv[2]) {
+  const origin = new URL(process.argv[2])
+  const sw = await (await fetch(new URL('/sw.js', origin))).text()
+  const assets = JSON.parse(sw.match(/new Set\((\[.+?\])\)/)[1])
+  assert.ok(assets.includes('/index.html'))
+  assert.ok(!assets.some((path) => /\/assets\/hls-/.test(path)))
+  assert.ok(!assets.some((path) => /^\/(api|seg|hls)/.test(path)))
+  assert.ok(!assets.includes('/live-sources.json'))
+  const lookup = await fetch(new URL('/live-sources.json', origin))
+  assert.deepEqual(await lookup.json(), signals)
+  for (let i = 0; i < assets.length; i += 8)
+    await Promise.all(
+      assets.slice(i, i + 8).map(async (path) => {
+        const res = await fetch(new URL(path, origin))
+        assert.ok(res.ok, path)
+        if (!path.endsWith('.html'))
+          assert.ok(!res.headers.get('content-type').includes('text/html'), path)
+        await res.arrayBuffer()
+      }),
+    )
+  console.log(assets.length + ' recursos de caché accesibles en producción.')
+}
+
+// Contrato del backend nuevo (API v2). Se omite con aviso si el backend no responde.
+const backendUrl = process.env.XSTREAM_PROXY || process.argv[3] || 'http://127.0.0.1:8081'
+const apiBase = backendUrl.replace(/\/$/, '')
+{
+  let reachable = false
+  try {
+    const probe = await fetch(apiBase + '/api/health', { signal: AbortSignal.timeout(4000) })
+    reachable = probe.ok
+  } catch {
+    reachable = false
+  }
+  if (!reachable) {
+    console.log('Backend no disponible en ' + apiBase + ' — contrato omitido (arranca el backend para verificarlo).')
+  } else {
+    const health = await (await fetch(apiBase + '/api/health')).json()
+    assert.equal(health.ok, true)
+
+    const list = await (await fetch(apiBase + '/api/vod?limit=5&sort=name')).json()
+    assert.equal(list.source, 'full')
+    assert.ok(list.total > 0)
+    assert.equal(list.items.length, 5)
+    assert.match(list.items[0].contentId, /^[0-9a-f]{32}$/i)
+
+    const id = list.items[0].contentId
+    const detail = await (await fetch(apiBase + '/api/vod/' + id)).json()
+    assert.equal(detail.item.contentId, id)
+    assert.ok(!('session' in detail) && !('session1080' in detail), 'la ficha v2 no expone sesiones')
+
+    assert.equal((await fetch(apiBase + '/api/vod/NOEXISTE')).status, 404)
+    assert.equal((await fetch(apiBase + '/api/play/NOEXISTE', { method: 'POST' })).status, 404)
+
+    const live = await (await fetch(apiBase + '/api/live?limit=5')).json()
+    assert.equal(live.total, 1036)
+    assert.equal(live.items.length, 5)
+
+    const r1 = await fetch(apiBase + '/api/vod?limit=5')
+    const etag = r1.headers.get('etag')
+    assert.ok(etag)
+    assert.equal(
+      (await fetch(apiBase + '/api/vod?limit=5', { headers: { 'If-None-Match': etag } })).status,
+      304,
+    )
+
+    console.log(
+      'Contrato del backend verificado en ' + apiBase + ' (' + list.total + ' títulos, ' + live.total + ' canales).',
+    )
+  }
+}

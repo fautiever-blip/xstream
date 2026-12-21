@@ -1,0 +1,606 @@
+.page {
+  padding-top: calc(var(--bar) + 24px);
+  animation: enter 0.3s ease-out;
+}
+.page > h1 {
+  margin-bottom: 24px;
+}
+.grid,
+.channels,
+.filters,
+.liveTools,
+.palette,
+.iconGrid,
+.accountGrid,
+.controls {
+  display: grid;
+  gap: var(--gap);
+}
+.grid {
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  row-gap: 24px;
+}
+.grid .card {
+  animation: enter 0.28s ease-out both;
+}
+.grid .card:nth-child(even) {
+  animation-delay: 0.05s;
+}
+.filters {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.search,
+input {
+  border-radius: 4px;
+  min-height: 48px;
+  min-width: 0;
+  font-size: 16px;
+}
+.search,
+input {
+  background: #161619;
+  border: 1px solid var(--line);
+}
+.search,
+.summary,
+.summary button,
+.notice,
+.channel,
+.channel button,
+.account aside a,
+.account aside button,
+.avatars,
+.check,
+.back,
+.info dl > div,
+.episodes > div {
+  display: flex;
+  align-items: center;
+}
+.search {
+  padding: 0 12px;
+  grid-column: 1/-1;
+  gap: 10px;
+  color: var(--muted);
+}
+.search input {
+  border: 0;
+  background: none;
+  outline: none;
+  width: 100%;
+  color: white;
+}
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+.search input::placeholder {
+  color: var(--muted);
+}
+.search:focus-within {
+  border-color: var(--red);
+}
+input {
+  padding: 0 12px;
+}
+.summary {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+  min-height: 58px;
+  gap: 10px;
+}
+.summary button {
+  gap: 4px;
+  color: var(--fg);
+  white-space: nowrap;
+}
+.shimmer {
+  isolation: isolate;
+  position: relative;
+  aspect-ratio: 2/3;
+  margin-bottom: 42px;
+  background: #18181b;
+  border-radius: 5px;
+}
+.shimmer:after {
+  content: '';
+  position: absolute;
+  width: 72%;
+  top: 105%;
+  height: 14px;
+  background: #202024;
+}
+.shimmer:nth-child(2n):before {
+  animation-delay: 0.24s;
+}
+.notice {
+  border-left: 3px solid var(--bad);
+  color: #ffdde2;
+  background: #2f111a;
+  padding: 8px 14px;
+  gap: 12px;
+  margin-bottom: 20px;
+  font-size: 14px;
+}
+.notice button {
+  color: var(--bad);
+  margin-left: auto;
+  font-weight: 800;
+}
+.load {
+  margin: 36px auto 0;
+}
+.empty,
+.loader {
+  min-height: 44vh;
+  color: var(--muted);
+}
+.screen > .empty,
+.screen > .loader {
+  min-height: 80svh;
+}
+.empty > svg {
+  color: var(--red);
+}
+.empty h3 {
+  color: var(--fg);
+  max-width: 38ch;
+}
+.loader svg {
+  stroke-dasharray: 60;
+  animation: draw 1s infinite;
+  color: var(--red);
+}
+@keyframes draw {
+  from {
+    stroke-dashoffset: 120;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.liveTools {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  margin-bottom: 32px;
+}
+.liveTools .search {
+  grid-column: auto;
+}
+.liveTools .btn {
+  padding: 0 12px;
+}
+.live .muted {
+  margin: 12px 0 22px;
+}
+.muted,
+.live small,
+.account p,
+.brand p {
+  color: var(--muted);
+  font-size: 14px;
+}
+.channels {
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
+}
+.channel {
+  background: #17171b;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 6px 10px 12px;
+}
+.channel button:first-child {
+  gap: 14px;
+  flex: 1;
+  text-align: left;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  min-height: 60px;
+}
+.channel:hover,
+.news:hover,
+.iconGrid a:hover {
+  background: #25252c;
+}
+.channel .art,
+.modal .art {
+  width: 70px;
+  height: 54px;
+  flex-shrink: 0;
+  background: transparent;
+}
+.channel .art img,
+.modal .art img {
+  object-fit: contain;
+}
+.channel .missing,
+.modal .missing {
+  font-size: 0;
+  gap: 0;
+  padding: 0;
+}
+.channel .icon[aria-pressed='true'] {
+  color: var(--red);
+}
+.modal .art {
+  width: 124px;
+  height: 86px;
+  margin: auto;
+}
+dialog {
+  padding: 0;
+  border: 0;
+  background: var(--panel);
+  color: white;
+  width: min(92vw, 460px);
+  max-height: 85dvh;
+  border-radius: 0;
+  box-shadow: 0 20px 80px #0008;
+}
+dialog[open] {
+  animation: enter 0.24s both;
+}
+dialog::backdrop {
+  background: #000a;
+  backdrop-filter: blur(8px);
+}
+.modal {
+  padding: 20px;
+  border-top: 3px solid var(--action);
+}
+.modal .heading {
+  margin-bottom: 18px;
+}
+.modal p {
+  color: #d4d4dc;
+  margin: 12px 0 22px;
+}
+.news {
+  gap: 16px;
+  padding: 18px 8px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
+.news svg:first-child {
+  color: var(--red);
+}
+.news strong {
+  display: block;
+  font-size: 16px;
+  color: white;
+  margin-bottom: 4px;
+}
+.toast {
+  position: fixed;
+  z-index: 9;
+  bottom: calc(18px + var(--nav));
+  left: 50%;
+  transform: translateX(-50%);
+  animation: toastIn 0.2s ease-out;
+  width: max-content;
+  max-width: 94vw;
+  padding: 6px 8px 6px 18px;
+  gap: 12px;
+  background: #27272e;
+  box-shadow: 0 10px 60px #000a;
+  font-weight: 650;
+  font-size: 14px;
+}
+.toast > svg {
+  color: var(--ok);
+}
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+}
+.accountGrid {
+  gap: 28px;
+}
+.account aside {
+  overflow-wrap: anywhere;
+  background: #18181c;
+  padding: 22px;
+  align-self: start;
+}
+.account .avatar {
+  width: 58px;
+  height: 58px;
+}
+.account aside h2 {
+  margin: 16px 0 4px;
+}
+.account aside p {
+  margin-bottom: 16px;
+}
+.account aside a,
+.account aside button {
+  width: 100%;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.account form {
+  display: grid;
+  gap: 20px;
+  max-width: 680px;
+}
+.account label {
+  display: grid;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 14px;
+  min-width: 0;
+}
+.account label.check {
+  display: flex;
+  gap: 12px;
+}
+.account input {
+  color: white;
+  width: 100%;
+}
+.account input[type='checkbox'] {
+  width: 20px;
+  accent-color: var(--action);
+  flex-shrink: 0;
+}
+.avatars {
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.avatars .avatar {
+  width: 46px;
+  height: 46px;
+}
+.avatars button[aria-pressed='true'] {
+  outline: 2px solid var(--red);
+  outline-offset: 4px;
+}
+.account form > .btn {
+  justify-self: start;
+}
+.details {
+  padding-top: calc(var(--bar) + 6px);
+}
+.back {
+  gap: 9px;
+  width: fit-content;
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.info {
+  display: grid;
+  gap: 24px;
+  margin-bottom: 40px;
+}
+.info .art {
+  width: min(55vw, 260px);
+  aspect-ratio: 2/3;
+  margin: auto;
+}
+.info .meta {
+  margin: 18px 0 24px;
+}
+.info p {
+  font-size: 16px;
+  line-height: 1.72;
+  margin: 24px 0 16px;
+  max-width: 65ch;
+  color: #e2dfe1;
+}
+.info dl {
+  margin: 18px 0 0;
+  font-size: 14px;
+}
+.info dl > div {
+  align-items: baseline;
+  gap: 10px;
+  margin: 8px 0;
+}
+.info dt {
+  color: var(--muted);
+  min-width: 80px;
+}
+.info dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.info h1 {
+  overflow-wrap: anywhere;
+}
+.video {
+  aspect-ratio: 16/9;
+  position: relative;
+  background: #000;
+  max-height: 70svh;
+  margin: auto;
+  max-width: 100%;
+}
+.video video {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.video .empty,
+.video .loader {
+  position: absolute;
+  inset: 0;
+  background: #101014;
+  min-height: 0;
+  gap: 10px;
+}
+.video .empty h3 {
+  font-size: 15px;
+}
+.controls {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 14px 0 24px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 26px;
+  gap: 8px;
+}
+.episodes {
+  margin: 28px 0 40px;
+}
+.episodes > div {
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+  max-height: 260px;
+  overflow: auto;
+}
+.episodes .btn {
+  padding: 0 16px;
+  min-width: 74px;
+}
+.brand section {
+  padding: 36px;
+  background: #160b10;
+}
+.brand section .logo {
+  font-size: clamp(35px, 8vw, 78px);
+  letter-spacing: -0.055em;
+}
+.brand p {
+  margin: 16px 0;
+}
+.brand section > a:last-child,
+.brand p a {
+  color: #ff7792;
+}
+.brand h2 {
+  margin: 28px 0 16px;
+}
+.palette,
+.iconGrid {
+  grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+  font-size: 13px;
+}
+.palette > div > div {
+  height: 70px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+}
+.palette small {
+  display: block;
+  color: var(--muted);
+}
+.iconGrid {
+  --tone: var(--red);
+}
+.iconGrid a {
+  display: grid;
+  place-items: center;
+  gap: 10px;
+  background: #161619;
+  padding: 14px 2px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+@media (min-width: 768px) {
+  .page {
+    padding-top: calc(var(--bar) + 38px);
+  }
+  .details {
+    padding-top: calc(var(--bar) + 14px);
+  }
+  .filters {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .accountGrid {
+    grid-template-columns: minmax(230px, 30%) 1fr;
+    gap: 6%;
+  }
+  .info:not(.watching) {
+    grid-template-columns: minmax(220px, 26%) 1fr;
+    gap: 5%;
+    align-items: center;
+    margin-bottom: 56px;
+  }
+  .info .art {
+    width: 100%;
+    max-width: 370px;
+  }
+  .info dl {
+    font-size: 15px;
+  }
+  .controls {
+    gap: 14px;
+  }
+  .liveTools {
+    max-width: 700px;
+  }
+  .brand section {
+    padding: 54px;
+  }
+  .modal {
+    padding: 26px;
+  }
+}
+@media (min-width: 1024px) {
+  .filters {
+    grid-template-columns: minmax(230px, 1.85fr) repeat(4, minmax(145px, 1fr));
+    gap: 14px;
+  }
+  .filters .search {
+    grid-column: auto;
+  }
+  .summary {
+    min-height: 68px;
+  }
+  .account aside {
+    padding: 32px;
+  }
+  .info p {
+    font-size: 18px;
+  }
+}
+@media (max-width: 375px) {
+  .controls {
+    grid-template-columns: 1fr 1fr;
+  }
+  .controls .choice:last-child {
+    grid-column: 1/-1;
+  }
+  .video {
+    min-height: 185px;
+  }
+  .liveTools {
+    grid-template-columns: 1fr;
+  }
+}
+.downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  color: #ff7792;
+}
+.downloads a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+.live .heading > small {
+  font-size: 12px;
+}
+.live .heading {
+  flex-wrap: wrap;
+}
+.video .buttons {
+  justify-content: center;
+}
+.account .avatar {
+  animation: enter 0.36s both;
+}
+.live .channel {
+  animation: enter 0.24s both;
+}
+.episodes .btn:hover {
+  background: var(--wine);
+}

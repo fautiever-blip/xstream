@@ -1,0 +1,347 @@
+.choice {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.choiceLabel {
+  font-size: 14px;
+  color: var(--muted);
+}
+.choiceTrigger {
+  min-width: 0;
+  width: 100%;
+  height: 50px;
+  background: #161619;
+  border: 1px solid #ffffff26;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  gap: 6px;
+  text-align: left;
+  font-size: 15px;
+  font-weight: 550;
+  transition:
+    border-color 0.18s,
+    background 0.18s;
+}
+.choiceTrigger span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.choiceTrigger svg {
+  color: #cccbd3;
+  transition: transform 0.18s;
+}
+.choiceTrigger[aria-expanded='true'] {
+  border-color: var(--red);
+  background: #22161c;
+}
+.choiceTrigger[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+  color: var(--red);
+}
+.choiceTrigger:disabled {
+  opacity: 1;
+  color: #ceccd2;
+  border-color: #ffffff0e;
+  background: #121215;
+}
+.choiceMenu {
+  position: fixed;
+  z-index: 15;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+  border: 1px solid #ffffff24;
+  border-top: 2px solid #e6073e;
+  padding: 5px;
+  background: #1b1b21;
+  box-shadow: 0 12px 32px #0009;
+  animation: menuReveal 0.16s both;
+}
+.choiceMenu [role='option'] {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  gap: 12px;
+  padding: 10px 12px;
+  font-size: 15px;
+  touch-action: manipulation;
+  overflow-wrap: anywhere;
+}
+.choiceMenu .highlight {
+  background: #ffffff12;
+}
+.choiceMenu [aria-selected='true'] {
+  background: #4b1225;
+  color: #fff;
+  font-weight: 650;
+}
+.choiceMenu [aria-selected='true'] svg {
+  color: #ff6587;
+}
+.choiceMenu [aria-selected='true'].highlight {
+  background: #63152e;
+}
+@keyframes menuReveal {
+  from {
+    opacity: 0;
+    transform: scaleY(0.93);
+  }
+}
+@media (hover: hover) {
+  .choiceTrigger:enabled:hover {
+    border-color: #ffffff60;
+  }
+  .choiceTrigger[aria-expanded='true']:hover {
+    border-color: var(--red);
+  }
+}
+.controls .choiceTrigger {
+  height: 46px;
+  font-size: clamp(12px, 3.3vw, 14px);
+  padding: 0 8px;
+  gap: 3px;
+}
+.controls .choiceLabel {
+  font-size: 13px;
+}
+.controls .choiceTrigger svg {
+  width: 14px;
+}
+.brand .choice {
+  min-width: 145px;
+}
+.brand .heading {
+  flex-wrap: wrap;
+}
+@media (min-width: 768px) {
+  .controls .choiceTrigger {
+    font-size: 15px;
+    padding: 0 14px;
+  }
+  .controls .choiceLabel {
+    font-size: 14px;
+  }
+}
+@media (min-width: 1024px) {
+  .watchLayout {
+    display: grid;
+    grid-template-columns: minmax(300px, 31.5%) minmax(0, 1fr);
+    gap: clamp(28px, 3vw, 64px);
+    align-items: start;
+    margin-bottom: 44px;
+  }
+  .watchLayout > .player {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .watchLayout > .info {
+    grid-column: 1;
+    grid-row: 1;
+    margin-bottom: 0;
+    min-width: 0;
+    display: block;
+  }
+  .watchLayout .info h1 {
+    font-size: clamp(29px, 2.55vw, 46px);
+    text-wrap: balance;
+  }
+  .watchLayout .meta {
+    margin: 16px 0;
+    row-gap: 10px;
+    font-size: clamp(13px, 1vw, 16px);
+  }
+  .watchLayout .meta,
+  .watchLayout .meta > span:not(.score) {
+    column-gap: 9px;
+  }
+  .watchLayout .info p {
+    font-size: clamp(15px, 1.17vw, 19px);
+    margin: 20px 0;
+    line-height: 1.62;
+    color: #dedce1;
+  }
+  .watchLayout .info dl {
+    border-top: 1px solid #ffffff1c;
+    padding: 12px 0 0;
+    margin-top: 0;
+    font-size: clamp(14px, 1.06vw, 17px);
+  }
+  .watchLayout .info dl > div {
+    margin: 9px 0;
+    gap: 12px;
+  }
+  .watchLayout .info dt {
+    min-width: 5em;
+    color: #aaa9b4;
+  }
+  .watchLayout .buttons {
+    gap: 9px;
+  }
+  .watchLayout .buttons .btn {
+    padding: 0 16px;
+    font-size: 14px;
+    min-height: 44px;
+  }
+  .watchLayout .controls {
+    padding: 17px 0 0;
+    margin-bottom: 0;
+    border: none;
+  }
+  .watchLayout .player .video {
+    width: 100%;
+  }
+  .details .back {
+    margin-bottom: 18px;
+  }
+}
+@media (max-width: 359px) {
+  .choiceTrigger {
+    padding: 0 9px;
+    font-size: 14px;
+  }
+  .brand .choice {
+    min-width: 130px;
+  }
+}
+.liveHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  margin-bottom: 24px;
+}
+.liveHead .choice {
+  width: min(210px, 100%);
+}
+.liveHead .choiceTrigger {
+  height: 46px;
+}
+.liveHead h1 {
+  margin: 0;
+}
+.liveCount {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 15px;
+}
+.channel.ready {
+  box-shadow: inset 3px 0 0 var(--action);
+  background: #21161c;
+}
+.channel.ready:hover {
+  background: #331923;
+}
+.channelName {
+  display: grid;
+  gap: 6px;
+}
+.signal {
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  color: #ff6181;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-transform: uppercase;
+}
+.signal:before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: #ff2757;
+  border-radius: 50%;
+  animation: pulse 1.2s alternate infinite;
+}
+.channelName strong {
+  font-size: 14px;
+}
+.ready button:first-child > svg {
+  margin-left: auto;
+}
+.liveStage .signal {
+  margin-bottom: 12px;
+}
+.liveStage .info {
+  margin-bottom: 0;
+}
+.liveStage .info h1 {
+  font-size: clamp(26px, 2.4vw, 42px);
+}
+.liveStage .info p {
+  line-height: 1.55;
+  margin: 14px 0 20px;
+}
+.liveStage .controls {
+  grid-template-columns: 1fr 1fr;
+}
+.liveStage .controls button {
+  align-self: end;
+}
+.liveStage .controls .btn {
+  min-height: 46px;
+  padding: 0 12px;
+  font-size: 14px;
+}
+.liveStage .back {
+  margin-bottom: 18px;
+}
+.liveStage .info .choice {
+  margin-top: 22px;
+}
+.liveStage .watchLayout {
+  margin-bottom: 36px;
+}
+.liveStage .controls .btn svg {
+  color: var(--red);
+}
+.liveStage .controls .btn:disabled {
+  opacity: 0.65;
+}
+.liveStage .video .empty {
+  padding: 14px;
+}
+.liveStage .video .empty h3 {
+  max-width: 48ch;
+}
+.live .guideTitle {
+  margin-bottom: 18px;
+}
+.live .channel button:first-child {
+  min-width: 0;
+}
+.live .channel .art {
+  width: 58px;
+}
+@media (max-width: 767px) {
+  .liveHead .choice {
+    width: auto;
+    min-width: 148px;
+  }
+  .liveHead .choiceTrigger {
+    padding: 0 9px;
+    font-size: 14px;
+  }
+  .liveHead h1 {
+    font-size: 27px;
+  }
+  .live .liveTools .btn {
+    padding: 0 10px;
+    gap: 5px;
+  }
+  .live .liveTools {
+    margin-bottom: 20px;
+  }
+  .liveStage .controls {
+    margin-bottom: 20px;
+  }
+}

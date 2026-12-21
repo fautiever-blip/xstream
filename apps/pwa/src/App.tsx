@@ -1,0 +1,411 @@
+import { getDeviceKey, saveDeviceKey, recordDeviceEvent } from './api'
+import { Select } from './Select'
+import { useState, useEffect, useRef, lazy, Suspense } from 'react'
+
+import { type Settings, type Progress, type Item, defaults } from './catalog'
+import { Logo, Icon, Avatar, AppState, useApp, Modal, Loader } from './ui'
+import Home from './Home'
+import { Browse, Live } from './Browse'
+const Details = lazy(() => import('./Details'))
+const Brand = lazy(() => import('./Brand'))
+function useLocal<T>(key: string, initial: T) {
+  const [value, set] = useState<T>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('xs.1.' + key) || 'null') ?? initial
+    } catch {
+      return initial
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('xs.1.' + key, JSON.stringify(value))
+    } catch {
+      window.dispatchEvent(new Event('quota'))
+    }
+  }, [value, key])
+  return [value, set] as const
+}
+const pages = [
+  ['', 'Inicio', 'house'],
+  ['catalogo', 'Catálogo', 'squares-four'],
+  ['tv', 'TV en vivo', 'television-simple'],
+  ['lista', 'Mi lista', 'bookmark'],
+]
+function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
+  const { settings, configure } = useApp()
+  const [open, set] = useState(false)
+  const links = pages.map(([slug, label, icon]) => (
+    <a
+      key={slug}
+      href={'#/' + slug}
+      aria-current={
+        route === slug || (slug === 'catalogo' && ['coleccion', 'buscar'].includes(route))
+          ? 'page'
+          : undefined
+      }
+    >
+      <Icon name={icon} size={24} />
+      {slug === 'tv' && <i />}
+      {label}
+    </a>
+  ))
+  return (
+    <>
+      <header className={scrolled || route ? 'solid' : ''}>
+        <div className="wrap bar">
+          <Logo />
+          <nav aria-label="Principal">{links}</nav>
+          <div className="tools">
+            <a href="#/buscar" className="icon" aria-label="Buscar">
+              <Icon name="magnifying-glass" size={26} />
+            </a>
+            <button
+              className="icon bell"
+              aria-label="Notificaciones"
+              onClick={() => {
+                set(true)
+                configure({ ...settings, watched: true })
+              }}
+            >
+              <Icon name="bell" size={25} />
+              {!settings.watched && <i />}
+            </button>
+            <a href="#/cuenta" className="profile" aria-label="Mi cuenta">
+              <Avatar index={settings.avatar} />
+              <Icon name="caret-down" size={16} />
+            </a>
+          </div>
+        </div>
+      </header>
+      <nav className="bottom" aria-label="Navegación móvil">
+        {links}
+      </nav>
+      {open && (
+        <Modal title="Notificaciones" close={() => set(false)}>
+          <a className="news" href="#/coleccion/estrenos" onClick={() => set(false)}>
+            <Icon name="film-strip" size={31} />
+            <span>
+              <strong>Nuevas incorporaciones</strong>Superman, Mickey 17 y cinco títulos más en el
+              catálogo.
+            </span>
+            <Icon name="caret-right" />
+          </a>
+          <a className="news" href="#/cuenta" onClick={() => set(false)}>
+            <Icon name="device-mobile" size={31} />
+            <span>
+              <strong>Personaliza tu perfil</strong>Elige el idioma y la calidad de reproducción.
+            </span>
+            <Icon name="caret-right" />
+          </a>
+        </Modal>
+      )}
+    </>
+  )
+}
+function Footer() {
+  const [section, set] = useState('')
+  const { history, track } = useApp()
+  return (
+    <footer className="wrap">
+      <div className="foot">
+        <Logo />
+        <div>
+          <a href="#/cuenta">Mi cuenta</a>
+          <button onClick={() => set('Ayuda')}>Ayuda</button>
+          <button onClick={() => set('Privacidad')}>Privacidad</button>
+          <a href="#/marca">Marca</a>
+        </div>
+        <small>© 2026 Xstream</small>
+      </div>
+      {section && (
+        <Modal title={section} close={() => set('')}>
+          {section === 'Ayuda' ? (
+            <>
+              <h3>Instalar Xstream</h3>
+              <p>
+                En Safari, abre Compartir y elige Añadir a pantalla de inicio. En Chrome, abre el menú y
+                selecciona Instalar aplicación.
+              </p>
+              <h3>Si el vídeo no arranca</h3>
+              <p>
+                Comprueba tu conexión y elige 720p. La versión Full HD puede tardar más de un minuto. La
+                guía de TV identifica con «En vivo» los canales con señal conectada.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                El perfil, tu lista y el historial se guardan en este navegador. Cualquier persona con
+                acceso al dispositivo puede verlos. Las búsquedas y solicitudes de vídeo se envían al
+                servidor de Xstream y las carátulas pueden cargarse desde servidores externos.
+              </p>
+              {history.length > 0 && (
+                <button
+                  className="btn secondary"
+                  onClick={() => {
+                    track(null)
+                    set('')
+                  }}
+                >
+                  Borrar historial
+                </button>
+              )}
+            </>
+          )}
+        </Modal>
+      )}
+    </footer>
+  )
+}
+function Account() {
+  const { settings, configure, toast, list, history, track, favorites } = useApp()
+  const [deviceKey, editDeviceKey] = useState(getDeviceKey)
+  const [draft, edit] = useState(settings),
+    [confirm, set] = useState(false)
+  return (
+    <div className="wrap page account">
+      <h1>Mi cuenta</h1>
+      <div className="accountGrid">
+        <aside>
+          <Avatar index={settings.avatar} />
+          <h2>{settings.name}</h2>
+          <p>Perfil local · Este dispositivo</p>
+          <a href="#/lista">
+            Mi lista <b>{list.length}</b>
+          </a>
+          <a href="#/tv/favoritos">
+            Canales favoritos <b>{favorites.length}</b>
+          </a>
+          <button disabled={!history.length} onClick={() => set(true)}>
+            Borrar historial <Icon name="trash" />
+          </button>
+        </aside>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!draft.name.trim()) return
+            configure({ ...draft, watched: settings.watched, name: draft.name.trim() })
+            saveDeviceKey(deviceKey)
+            recordDeviceEvent('heartbeat')
+            toast('Cambios guardados')
+          }}
+        >
+          <h2>Personalizar perfil</h2>
+          <label>
+            Nombre
+            <input
+              value={draft.name}
+              required
+              maxLength={25}
+              onChange={(e) => edit({ ...draft, name: e.target.value })}
+            />
+          </label>
+          <div className="avatars">
+            {[0, 1, 2, 3].map((index) => (
+              <button
+                key={index}
+                type="button"
+                aria-label={'Avatar ' + (index + 1)}
+                aria-pressed={draft.avatar === index}
+                onClick={() => edit({ ...draft, avatar: index })}
+              >
+                <Avatar index={index} />
+              </button>
+            ))}
+          </div>
+          <h2>Dispositivo Xstream</h2>
+          <label>
+            Clave de vinculación del panel
+            <input type="password" autoComplete="off" value={deviceKey}
+              onChange={(e) => editDeviceKey(e.target.value)} />
+          </label>
+          <h2>Reproducción</h2>
+          <Select
+            caption
+            label="Calidad de películas"
+            value={draft.quality}
+            set={(quality) => edit({ ...draft, quality })}
+            options={{ '720': 'HD · 720p', '1080': 'Full HD · 1080p' }}
+          />
+          <Select
+            caption
+            label="Audio preferido"
+            value={draft.language}
+            set={(language) => edit({ ...draft, language })}
+            options={{ es: 'Español', en: 'Inglés', auto: 'Predeterminado' }}
+          />
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.subs}
+              onChange={(e) => edit({ ...draft, subs: e.target.checked })}
+            />
+            Activar subtítulos cuando estén disponibles
+          </label>
+          <button disabled={!draft.name.trim()} className="btn primary">
+            Guardar cambios
+          </button>
+        </form>
+      </div>
+      {confirm && (
+        <Modal title="¿Borrar historial?" close={() => set(false)}>
+          <p>Perderás el progreso de películas y episodios en este dispositivo.</p>
+          <div className="buttons">
+            <button className="btn secondary" onClick={() => set(false)}>
+              Cancelar
+            </button>
+            <button
+              className="btn primary"
+              onClick={() => {
+                track(null)
+                set(false)
+                toast('Historial eliminado')
+              }}
+            >
+              Borrar
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}
+export default function App() {
+  const lastBrowse = useRef('#/catalogo')
+  useEffect(() => {
+    const ping = () => { if (document.visibilityState === 'visible') recordDeviceEvent('heartbeat') }
+    ping()
+    const timer = window.setInterval(ping, 60000)
+    document.addEventListener('visibilitychange', ping)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', ping)
+    }
+  }, [])
+  const [path, navigate] = useState(location.hash || '#/'),
+    [scrolled, change] = useState(false)
+  const [, route, slug, episode] = path.split('?')[0].split('/')
+  const [settings, configure] = useLocal<Settings>('profile', defaults),
+    [list, setList] = useLocal<Item[]>('list', []),
+    [favorites, setFavorites] = useLocal<string[]>('channels', []),
+    [history, setHistory] = useLocal<Progress[]>('history', [])
+  const [message, show] = useState(''),
+    timer = useRef(0)
+  const main = useRef<HTMLElement>(null),
+    positions = useRef(new Map<string, number>())
+  function toast(s: string) {
+    show(s)
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => show(''), 2900)
+  }
+  useEffect(() => {
+    const offlineUnavailable = () => toast('No se pudo activar el modo sin conexión.')
+    window.addEventListener('offlineUnavailable', offlineUnavailable)
+    const onHash = (e: HashChangeEvent) => {
+      const oldPath = new URL(e.oldURL).hash || '#/'
+      if (location.hash.startsWith('#/titulo/') && !/^#\/(ver|titulo)\//.test(oldPath))
+        lastBrowse.current = oldPath
+      positions.current.set(oldPath, main.current?.scrollTop || 0)
+      navigate(location.hash || '#/')
+    }
+    const quota = () => toast('No se pudieron guardar los cambios en este dispositivo.')
+    window.addEventListener('quota', quota)
+    window.addEventListener('hashchange', onHash)
+    return () => {
+      window.removeEventListener('offlineUnavailable', offlineUnavailable)
+      window.removeEventListener('hashchange', onHash)
+      window.removeEventListener('quota', quota)
+    }
+  }, [])
+  useEffect(() => {
+    const y =
+      route === 'ver' || (route === 'tv' && slug && slug !== 'favoritos')
+        ? 0
+        : positions.current.get(path) || 0
+    main.current!.scrollTop = y
+    change(y > 32)
+    const restore = new ResizeObserver(() => {
+      if (main.current && main.current.scrollHeight > y + main.current.clientHeight) {
+        main.current.scrollTop = y
+        restore.disconnect()
+      }
+    })
+    if (y) restore.observe(main.current!.firstElementChild!)
+    const id = setTimeout(() => restore.disconnect(), 1500)
+    document.title =
+      'Xstream · ' +
+      (pages.find((p) => p[0] === route)?.[1] ||
+        (
+          {
+            buscar: 'Buscar',
+            cuenta: 'Mi cuenta',
+            marca: 'Marca',
+            titulo: 'Detalles',
+            ver: 'Reproductor',
+          } as Record<string, string>
+        )[route] ||
+        'Colección')
+    return () => {
+      clearTimeout(id)
+      restore.disconnect()
+    }
+  }, [path, route, slug])
+  function save(v: Item) {
+    const found = list.some((x) => x.contentId === v.contentId)
+    setList(found ? list.filter((x) => x.contentId !== v.contentId) : [v, ...list])
+    toast(found ? 'Eliminado de Mi lista' : 'Añadido a Mi lista')
+  }
+  function favorite(key: string) {
+    const found = favorites.includes(key)
+    setFavorites(found ? favorites.filter((k) => k !== key) : [key, ...favorites])
+    toast(found ? 'Canal eliminado de favoritos' : 'Canal guardado')
+  }
+  function track(p: Progress | null) {
+    setHistory((old) => {
+      if (!p) return []
+      const rest = old.filter((x) => x.item.contentId !== p.item.contentId)
+      return p.time >= p.duration - 5 ? rest : [p, ...rest].slice(0, 24)
+    })
+  }
+  return (
+    <AppState.Provider
+      value={{ settings, configure, toast, save, list, favorites, favorite, history, track }}
+    >
+      <Header key={route} route={route} scrolled={scrolled} />
+      <main ref={main} onScroll={(e) => change(e.currentTarget.scrollTop > 32)}>
+        <div key={route === 'tv' ? 'tv' : path} className="screen">
+          <Suspense fallback={<Loader />}>
+            {route === 'tv' ? (
+              <Live favoritesOnly={slug === 'favoritos'} channelId={slug || ''} />
+            ) : route === 'cuenta' ? (
+              <Account />
+            ) : route === 'marca' ? (
+              <Brand />
+            ) : ['catalogo', 'buscar', 'lista', 'coleccion'].includes(route) ? (
+              <Browse route={route} slug={slug} />
+            ) : ['titulo', 'ver'].includes(route) ? (
+              <Details
+                back={lastBrowse.current}
+                id={slug}
+                watching={route === 'ver'}
+                episode={Math.max(1, Number(episode) || 1)}
+              />
+            ) : (
+              <Home />
+            )}
+          </Suspense>
+        </div>
+        <Footer />
+      </main>
+      {message && (
+        <div role="status" className="toast">
+          <Icon name={message.startsWith('No ') ? 'warning-circle' : 'check-circle'} />
+          {message}
+          <button className="icon" aria-label="Cerrar aviso" onClick={() => show('')}>
+            <Icon name="x" size={16} />
+          </button>
+        </div>
+      )}
+    </AppState.Provider>
+  )
+}

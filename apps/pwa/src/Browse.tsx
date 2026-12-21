@@ -1,0 +1,435 @@
+import { getFacets } from './api'
+import { Select } from './Select'
+import { loadGuide, stationLink, type Station } from './live'
+import { LivePlayer } from './LivePlayer'
+import { useEffect, useState, useMemo } from 'react'
+import { getVod, genreLabel, enrich, selection, series, tags, normalize, title, type Item } from './catalog'
+import { Card, Empty, Icon, Modal, Art, useApp } from './ui'
+import { collections } from './Home'
+function Search({
+  value,
+  change,
+  placeholder,
+  focus = false,
+}: {
+  value: string
+  change: (s: string) => void
+  placeholder: string
+  focus?: boolean
+}) {
+  return (
+    <label className="search">
+      <Icon name="magnifying-glass" size={24} />
+      <input
+        aria-label={placeholder}
+        autoFocus={focus}
+        type="search"
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      />
+      {value && (
+        <button className="icon" aria-label="Borrar búsqueda" onClick={() => change('')}>
+          <Icon name="x" />
+        </button>
+      )}
+    </label>
+  )
+}
+export function Skeleton() {
+  return (
+    <div aria-label="Cargando títulos" role="status" className="grid">
+      {Array.from({ length: 12 }, (_, i) => (
+        <div className="shimmer" key={i} />
+      ))}
+    </div>
+  )
+}
+export function Grid({ items }: { items: Item[] }) {
+  return (
+    <div className="grid">
+      {items.map((v) => (
+        <Card key={v.contentId} v={v} />
+      ))}
+    </div>
+  )
+}
+type Page = { items: Item[]; total: number }
+export function Browse({ route, slug }: { route: string; slug: string }) {
+  const { list } = useApp()
+  const query = new URLSearchParams(location.hash.split('?')[1])
+  const [q, search] = useState(query.get('q') || ''),
+    [type, setType] = useState(query.get('type') || ''),
+    [genre, setGenre] = useState(query.get('genre') || ''),
+    [actor, setActor] = useState(query.get('actor') || ''),
+    [rating, setRating] = useState(query.get('score') || ''),
+    [sort, order] = useState(query.get('sort') || '')
+  const [genreList, setGenreList] = useState<{ name: string; count: number }[]>([]),
+    [actorList, setActorList] = useState<{ name: string; count: number }[]>([])
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState(''),
+    [retry, reload] = useState(0)
+  const [page, show] = useState<Page>({ items: [], total: 0 })
+  const [offset, setOffset] = useState(0)
+  const collection = route === 'coleccion' ? collections[slug] : undefined
+  const saved = route === 'lista',
+    remote = !collection && !saved
+  useEffect(() => {
+    if (!remote) return
+    const ac = new AbortController()
+    getFacets(ac.signal).then(({ genres, actors }) => {
+      if (!ac.signal.aborted) {
+        setGenreList(genres)
+        setActorList(actors.slice(0, 100))
+      }
+    }).catch(() => {})
+    return () => ac.abort()
+  }, [remote])
+  const filter = (v: Item) =>
+    (!type || v.programType === type) &&
+    (!genre || tags(v).includes(genreLabel(genre))) &&
+    (!rating || Number(v.score) >= Number(rating))
+  const matches = (v: Item) =>
+    normalize([title(v), v.name, v.alias, v.actorDisplay, v.director, ...tags(v)].join(' ')).includes(
+      normalize(q.trim()),
+    )
+  function reset() {
+    search('')
+    setType('')
+    setGenre('')
+    setActor('')
+    setRating('')
+    order('')
+  }
+  useEffect(() => {
+    const qs = new URLSearchParams()
+    for (const [k, val] of Object.entries({ q, type, genre, actor, score: rating, sort }))
+      if (val) qs.set(k, val)
+    history.replaceState(null, '', location.hash.split('?')[0] + (qs.size ? '?' + qs : ''))
+    show({ items: [], total: 0 })
+    setOffset(0)
+    setError('')
+  }, [q, type, genre, actor, rating, sort])
+  useEffect(() => {
+    if (!remote) return
+    const ac = new AbortController()
+    setBusy(true)
+    setError('')
+    const id = setTimeout(
+      async () => {
+        try {
+          const res = await getVod(
+            {
+              q: q.trim(),
+              type: type || 'all',
+              sort: sort || (q ? 'name' : 'recent'),
+              limit: genre || actor || rating ? 120 : 36,
+              offset,
+              genre: genre || undefined,
+              actor: actor || undefined,
+            },
+            ac.signal,
+          )
+          if (!Array.isArray(res.items)) throw new Error('Respuesta de catálogo incompleta.')
+          if (!ac.signal.aborted)
+            show((old) => ({
+              total: res.total,
+              items: [...(offset ? old.items : []), ...res.items.map(enrich)],
+            }))
+        } catch (e) {
+          if (!ac.signal.aborted) setError((e as Error).message)
+        } finally {
+          if (!ac.signal.aborted) setBusy(false)
+        }
+      },
+      q ? 320 : 0,
+    )
+    return () => {
+      clearTimeout(id)
+      ac.abort()
+    }
+  }, [remote, type, q, genre, actor, rating, sort, offset, retry])
+  const local = saved ? list : collection?.items || selection
+  const localMatches = local.filter((v) => filter(v) && matches(v))
+  let items = localMatches
+  if (remote) {
+    // Catálogo/buscar: contenido de la API; la selección local es solo respaldo.
+    items = page.items.filter((v) => filter(v))
+    if (error && !items.length) items = localMatches
+  } else if (sort)
+    items.sort((a, b) =>
+      sort === 'score'
+        ? Number(b.score) - Number(a.score)
+        : sort === 'name'
+          ? a.name.localeCompare(b.name)
+          : b.releaseTime.localeCompare(a.releaseTime),
+    )
+  const more = remote && page.total > page.items.length
+  return (
+    <div className="wrap page">
+      <h1>{saved ? 'Mi lista' : collection?.label || (route === 'buscar' ? 'Buscar' : 'Catálogo')}</h1>
+      {saved && !list.length ? (
+        <Empty icon="bookmark" label="Guarda tu próxima película o serie">
+          <a className="btn primary" href="#/catalogo">
+            Explorar catálogo
+          </a>
+        </Empty>
+      ) : (
+        <>
+          <div className="filters">
+            <Search
+              focus={route === 'buscar'}
+              value={q}
+              change={search}
+              placeholder={saved ? 'Buscar en mi lista' : 'Título, reparto o dirección'}
+            />
+            <Select
+              label="Formato"
+              options={{ '': 'Todo', movie: 'Películas', teleplay: 'Series' }}
+              value={type}
+              set={setType}
+            />
+            <Select
+              label="Género"
+              options={{ '': 'Género', ...Object.fromEntries(genreList.map((g) => [g.name, genreLabel(g.name)])) }}
+              value={genre}
+              set={setGenre}
+            />
+            <Select
+              label="Actor"
+              options={{ '': 'Actor', ...Object.fromEntries(actorList.map((a) => [a.name, a.name])) }}
+              value={actor}
+              set={setActor}
+            />
+            <Select
+              label="Calificación mínima"
+              value={rating}
+              set={setRating}
+              options={{ '': 'Calificación', '7.0': '7 o más', '8.0': '8 o más', '9.0': '9 o más' }}
+            />
+            <Select
+              label="Ordenar"
+              options={
+                q && remote
+                  ? { name: 'De A a Z', recent: 'Recientes', score: 'Mejor valorados' }
+                  : { '': 'Destacados', recent: 'Recientes', score: 'Mejor valorados', name: 'De A a Z' }
+              }
+              value={q && remote && !sort ? 'name' : sort}
+              set={order}
+            />
+          </div>
+          <div className="summary">
+            <span>
+              {remote && !error && !genre && !rating && !busy
+                ? page.total.toLocaleString('es') + (page.total === 1 ? ' resultado' : ' resultados')
+                : items.length + (items.length === 1 ? ' título' : ' títulos')}
+              {remote && (genre || rating) && more ? ' en los resultados cargados' : ''}
+            </span>
+            {(q || type || genre || rating || sort) && (
+              <button onClick={reset}>
+                <Icon name="x" size={16} /> Limpiar filtros
+              </button>
+            )}
+          </div>
+          {error && (
+            <div className="notice" role="alert">
+              <Icon name="warning-circle" />
+              <span>
+                {error} {items.length > 0 && !page.items.length ? 'Mostrando la selección local.' : ''}
+              </span>
+              <button onClick={() => reload(retry + 1)}>Reintentar</button>
+            </div>
+          )}
+          {!!items.length && <Grid items={items} />}
+          {busy && <Skeleton />}
+          {!items.length && !busy && !error && (
+            <Empty label={more ? 'Sin coincidencias en este bloque' : 'Sin coincidencias'}>
+              <p>
+                {more
+                  ? 'Carga más títulos para seguir buscando.'
+                  : 'Prueba otro título o amplía los filtros.'}
+              </p>
+            </Empty>
+          )}
+          {!busy && !error && more && (
+            <button className="btn secondary load" onClick={() => setOffset(page.items.length)}>
+              Cargar más
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; channelId: string }) {
+  const [q, search] = useState(''),
+    [fav, setFav] = useState(favoritesOnly),
+    [only, setOnly] = useState('')
+  const [channels, setChannels] = useState<Station[]>([]),
+    [selected, set] = useState<Station | null>(null)
+  const [error, fail] = useState(''),
+    [attempt, retry] = useState(0),
+    [busy, loading] = useState(true),
+    [limit, extend] = useState(36)
+  const { favorites, favorite } = useApp()
+  useEffect(() => {
+    setFav(favoritesOnly)
+    setOnly('')
+    search('')
+    extend(36)
+  }, [favoritesOnly])
+  useEffect(() => {
+    set(null)
+  }, [channelId])
+  useEffect(() => {
+    const ac = new AbortController()
+    fail('')
+    loading(true)
+    loadGuide(ac.signal)
+      .then((guide) => {
+        if (!ac.signal.aborted) {
+          setChannels(guide.stations)
+          fail(guide.warning)
+        }
+      })
+      .catch((e) => {
+        if (!ac.signal.aborted) fail(e.message)
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) loading(false)
+      })
+    return () => ac.abort()
+  }, [attempt])
+  const playable = useMemo(() => channels.filter((c) => c.url), [channels])
+  const current = playable.find((c) => encodeURIComponent(c.channelCode) === channelId)
+  const visible = useMemo(
+    () =>
+      channels.filter(
+        (c) =>
+          (!fav || favorites.includes(c.channelCode)) &&
+          (!only || !!c.url) &&
+          normalize(c.name).includes(normalize(q.trim())),
+      ),
+    [fav, channels, q, favorites, only],
+  )
+  return (
+    <div className="wrap page live">
+      {error && (
+        <div className="notice" role="alert">
+          <Icon name="warning-circle" />
+          <span>{error}</span>
+          <button onClick={() => retry(attempt + 1)}>Reintentar</button>
+        </div>
+      )}
+      {current && <LivePlayer station={current} stations={playable} />}
+      {!current && channelId && !favoritesOnly && !busy && !error && (
+        <div className="notice">
+          <Icon name="warning-circle" />
+          Este canal no tiene una señal disponible.
+        </div>
+      )}
+      <div className="liveHead">
+        {current ? <h2>Guía de canales</h2> : <h1>TV en vivo</h1>}
+        <Select
+          label="Disponibilidad"
+          value={only}
+          set={(value) => {
+            setOnly(value)
+            extend(36)
+          }}
+          options={{ '': 'Todos los canales', ready: 'Con señal (' + playable.length + ')' }}
+        />
+      </div>
+      <div className="liveTools">
+        <Search
+          value={q}
+          change={(s) => {
+            search(s)
+            extend(36)
+          }}
+          placeholder="Buscar canal"
+        />
+        <button
+          className="btn secondary"
+          aria-pressed={fav}
+          onClick={() => {
+            setFav(!fav)
+            extend(36)
+          }}
+        >
+          <Icon name="heart" variant={fav ? 'solid' : 'duo'} />
+          Favoritos
+        </button>
+      </div>
+      {!busy && (
+        <p className="liveCount">
+          {visible.length} {visible.length === 1 ? 'canal' : 'canales'} ·{' '}
+          {visible.filter((c) => c.url).length} con señal
+        </p>
+      )}
+      {busy ? (
+        <Skeleton />
+      ) : !visible.length ? (
+        <Empty
+          icon="television-simple"
+          label={
+            fav
+              ? 'No hay favoritos que mostrar'
+              : only
+                ? 'Sin señales disponibles'
+                : 'No encontramos ese canal'
+          }
+        />
+      ) : (
+        <div className="channels">
+          {visible.slice(0, limit).map((c) => (
+            <div className={'channel' + (c.url ? ' ready' : '')} key={c.channelCode}>
+              <button
+                aria-label={(c.url ? 'Ver en vivo ' : 'Ficha de ') + c.name}
+                onClick={() => {
+                  if (c.url) {
+                    if (c === current) document.querySelector('main')?.scrollTo({ top: 0 })
+                    else location.hash = stationLink(c.channelCode)
+                  } else set(c)
+                }}
+              >
+                <Art item={c} />
+                <span className="channelName">
+                  <strong>{c.name}</strong>
+                  {c.url && <span className="signal">{c === current ? 'Seleccionado' : 'En vivo'}</span>}
+                </span>
+                {c.url && <Icon name="play" variant="solid" size={19} />}
+              </button>
+              <button
+                className="icon"
+                aria-label={'Favorito ' + c.name}
+                aria-pressed={favorites.includes(c.channelCode)}
+                onClick={() => favorite(c.channelCode)}
+              >
+                <Icon name="heart" variant={favorites.includes(c.channelCode) ? 'solid' : 'duo'} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {visible.length > limit && (
+        <button className="btn secondary load" onClick={() => extend(limit + 36)}>
+          Más canales
+        </button>
+      )}
+      {selected && (
+        <Modal title={selected.name} close={() => set(null)}>
+          <Art item={selected} />
+          <p>
+            Este canal aparece en la guía de Xuper, pero aún no tiene una señal de vídeo disponible en
+            Xstream.
+          </p>
+          <button className="btn primary" onClick={() => favorite(selected.channelCode)}>
+            <Icon name="heart" />
+            {favorites.includes(selected.channelCode) ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+          </button>
+        </Modal>
+      )}
+    </div>
+  )
+}
