@@ -272,6 +272,11 @@ function Account() {
     </div>
   )
 }
+function currentLocation() {
+  const pair = location.pathname.match(/^\/vincular\/([A-Za-z0-9_-]{24})\/?$/)
+  return location.hash || (pair ? '#/vincular/' + pair[1] : '#/')
+}
+
 export default function App() {
   const lastBrowse = useRef('#/catalogo')
   useEffect(() => {
@@ -284,7 +289,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', ping)
     }
   }, [])
-  const [path, navigate] = useState(location.hash || '#/'),
+  const [path, navigate] = useState(currentLocation),
     [scrolled, change] = useState(false)
   const [, route, slug, episode] = path.split('?')[0].split('/')
   const [settings, configure] = useLocal<Settings>('profile', defaults),
@@ -308,7 +313,7 @@ export default function App() {
       if (location.hash.startsWith('#/titulo/') && !/^#\/(ver|titulo)\//.test(oldPath))
         lastBrowse.current = oldPath
       positions.current.set(oldPath, main.current?.scrollTop || 0)
-      navigate(location.hash || '#/')
+      navigate(currentLocation())
     }
     const quota = () => toast('No se pudieron guardar los cambios en este dispositivo.')
     window.addEventListener('quota', quota)

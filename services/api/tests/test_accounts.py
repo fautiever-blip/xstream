@@ -5,6 +5,7 @@ from unittest.mock import patch
 import os
 
 from fastapi.testclient import TestClient
+from xstream.accounts import qrcode
 from xstream.main import create_app
 
 
@@ -28,7 +29,9 @@ class AccountsTest(TestCase):
                 auth = post("accounts/login", {"username": "user", "password": "test-only-720"}).json()["session"]
                 pair = post("roku-links").json()
                 path = "roku-links/" + pair["code"]
-                qr = client.get(root + path + "/qr.png")
+                with patch("xstream.accounts.qrcode.make", wraps=qrcode.make) as render:
+                    qr = client.get(root + path + "/qr.png")
+                    render.assert_called_once_with("https://ogcorps.com/vincular/" + pair["code"])
                 assert qr.headers["content-type"] == "image/png"
                 assert post(path + "/approve").status_code == 401
                 assert post(path + "/poll", {"claim": pair["claim"]}).json()["state"] == "waiting"

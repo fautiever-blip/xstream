@@ -8,7 +8,7 @@
 
 (public_xstream) {
 	encode gzip
-	@serviceWorker path /sw.js / /index.html /manifest.webmanifest
+	@serviceWorker path /sw.js / /index.html /manifest.webmanifest /vincular/*
 	header @serviceWorker Cache-Control "no-cache"
 	@newBuild path /assets/*
 	header @newBuild Cache-Control "public, max-age=31536000, immutable"
@@ -23,7 +23,7 @@
 	}
 	handle {
 		root * /opt/xstream-platform/current/apps/pwa/dist
-		@home path /
+		@home path / /vincular/*
 		handle @home {
 			rewrite * /index.html
 			file_server

@@ -140,7 +140,7 @@ def qr(code: str, request: Request):
         if not conn.execute("SELECT 1 FROM roku_links WHERE code=? AND expires>?", (code, int(time.time()))).fetchone():
             raise HTTPException(404)
     location = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
-    image = qrcode.make(location + "/#/vincular/" + code)
+    image = qrcode.make(location + "/vincular/" + code)
     output = io.BytesIO()
     image.save(output, format="PNG")
     return Response(output.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
