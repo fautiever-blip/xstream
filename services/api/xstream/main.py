@@ -18,10 +18,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from .analytics import realtime
-from .accounts import hash_password, limit as auth_limit, router as accounts_router, setup_accounts
+from .accounts import account_context, hash_password, limit as auth_limit, router as accounts_router, setup_accounts
 from .catalog import Catalog
 from .config import CATALOG_DB
 from .store import Store
+from .protected_media import issue_grant, router as media_router, setup_media
 
 ROOT = Path(__file__).resolve().parents[3]
 auth = HTTPBearer(auto_error=False)
@@ -65,6 +66,7 @@ class Playback(BaseModel):
     episode: Annotated[int, Field(ge=1, le=10000)] = 1
     quality: Literal["720", "1080"] = "720"
     retry: bool = False
+    model_config = {"extra": "forbid"}
 
 
 def create_app(db=CATALOG_DB, state_db=None):
@@ -72,6 +74,7 @@ def create_app(db=CATALOG_DB, state_db=None):
     async def lifespan(app):
         app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
         setup_accounts(app.state.store)
+        setup_media(app.state.store)
         app.state.catalog = Catalog(db) if Path(db).is_file() else None
 
         @lru_cache(maxsize=128)
@@ -91,6 +94,7 @@ def create_app(db=CATALOG_DB, state_db=None):
     app = FastAPI(title="Xstream", version="1.0.0", lifespan=lifespan)
 
     app.include_router(accounts_router)
+    app.include_router(media_router)
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     browser_origins = [value.strip() for value in os.getenv("XSTREAM_BROWSER_ORIGINS", "").split(",") if value.strip()]
     if browser_origins:
@@ -210,15 +214,40 @@ def create_app(db=CATALOG_DB, state_db=None):
     ):
         return await legacy(request, "/api/live", params={"q": q, "limit": limit, "offset": offset})
 
-    @app.post("/api/v1/playback/{key}", dependencies=[Depends(device)])
-    async def playback(key: str, data: Playback, request: Request):
+    @app.post("/api/v1/playback/{key}")
+    async def playback(key: str, data: Playback, request: Request, credentials: Credentials):
         content_id(key)
+        if credentials:
+            account = device(request, credentials)
+            web_session = None
+        else:
+            account = account_context(request)
+            if not account:
+                raise HTTPException(401, "Inicia sesión en Xstream para reproducir")
+            if not account["entitled"]:
+                raise HTTPException(403, "La cuenta necesita una suscripción activa")
+            web_session = account["token_hash"]
         if overrides(request).get(key, {}).get("hidden"):
             raise HTTPException(404, "Título no disponible")
-        session = await legacy(request, f"/api/play/{key}", "POST", {
-            "quality": data.quality, "episode": data.episode, "force": int(data.retry),
-        })
-        return JSONResponse(session, headers={"Cache-Control": "no-store"})
+        if request.app.state.catalog is not None:
+            item = request.app.state.catalog.get_item(key)
+            if item is None:
+                raise HTTPException(404, "Título no disponible")
+            count = item.get("updateCount") or item.get("volumnCount")
+            if data.episode > 1 and item.get("programType") != "teleplay":
+                raise HTTPException(400, "Este título no tiene episodios")
+            if data.episode > 1 and str(count or "").isdigit() and data.episode > int(count):
+                raise HTTPException(400, "El episodio no está disponible")
+        try:
+            session = await legacy(request, f"/api/play/{key}", "POST", {
+                "quality": "720", "episode": data.episode, "force": int(data.retry),
+            })
+        except HTTPException as exc:
+            if exc.status_code != 502:
+                raise
+            raise HTTPException(503, "El proveedor no pudo preparar este título en HD. Inténtalo otra vez.") from exc
+        result = issue_grant(request, session, account, web_session)
+        return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 
     @app.post("/api/v1/events", status_code=204)
     def event(data: Event, request: Request, account=Depends(device)):

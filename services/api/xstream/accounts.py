@@ -38,6 +38,11 @@ class Login(BaseModel):
     password: Annotated[str, Field(min_length=8, max_length=128)]
 
 
+class PasswordUpdate(BaseModel):
+    current: Annotated[str, Field(min_length=8, max_length=128)]
+    new: Annotated[str, Field(min_length=12, max_length=128)]
+
+
 class PairPoll(BaseModel):
     claim: Annotated[str, Field(min_length=40, max_length=64)]
 
@@ -98,6 +103,71 @@ def register(data: Login, request: Request):
     return no_store({"state": "pending_approval"}, 201)
 
 
+COOKIE = "__Host-xstream"
+SESSION_TTL = 30 * 24 * 3600
+
+
+def account_context(request, require_plan=False):
+    value = request.cookies.get(COOKIE, "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+        return None
+    with request.app.state.store.db() as conn:
+        row = conn.execute("""
+            SELECT a.token_hash,a.user_id,l.username,
+                COALESCE(s.enabled=1 AND (s.expires_on IS NULL OR s.expires_on>=date('now')),0) AS entitled
+            FROM account_sessions a
+            JOIN users u ON u.id=a.user_id
+            JOIN account_logins l ON l.user_id=u.id
+            LEFT JOIN subscriptions s ON s.user_id=u.id
+            WHERE a.token_hash=? AND a.expires>? AND u.enabled=1
+        """, (digest(value), int(time.time()))).fetchone()
+    if row is None or (require_plan and not row["entitled"]):
+        return None
+    return dict(row)
+
+
+@router.get("/accounts/me")
+def current_account(request: Request):
+    account = account_context(request)
+    if account is None:
+        raise HTTPException(401, "Inicia sesión en Xstream")
+    return no_store({"username": account["username"], "entitled": bool(account["entitled"])})
+
+
+@router.post("/accounts/logout")
+def logout(request: Request):
+    token = request.cookies.get(COOKIE, "")
+    if re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        with request.app.state.store.db() as conn:
+            conn.execute("DELETE FROM account_sessions WHERE token_hash=?", (digest(token),))
+    response = no_store({"state": "signed_out"})
+    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    return response
+
+
+@router.post("/accounts/password")
+def change_password(data: PasswordUpdate, request: Request):
+    account = account_context(request)
+    if not account:
+        raise HTTPException(401, "Inicia sesión en Xstream")
+    if data.current == data.new:
+        raise HTTPException(422, "Elige una clave nueva")
+    limit(request, "password", 8)
+    with request.app.state.store.db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT password_hash FROM account_logins WHERE user_id=?", (account["user_id"],)).fetchone()
+        salt = bytes.fromhex(row["password_hash"].split(":")[0])
+        if not secrets.compare_digest(hash_password(data.current, salt), row["password_hash"]):
+            raise HTTPException(401, "La contraseña actual no coincide")
+        conn.execute("UPDATE account_logins SET password_hash=? WHERE user_id=?", (hash_password(data.new), account["user_id"]))
+        conn.execute("DELETE FROM account_sessions WHERE user_id=?", (account["user_id"],))
+        conn.execute("DELETE FROM roku_links WHERE user_id=?", (account["user_id"],))
+        conn.execute("UPDATE devices SET enabled=0 WHERE user_id=?", (account["user_id"],))
+    response = no_store({"state": "password_changed"})
+    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    return response
+
+
 @router.post("/accounts/login")
 def login(data: Login, request: Request):
     limit(request, "account", 12)
@@ -116,8 +186,11 @@ def login(data: Login, request: Request):
             raise HTTPException(403, "La cuenta está pendiente de activación")
         value = secrets.token_urlsafe(32)
         conn.execute("DELETE FROM account_sessions WHERE expires<?", (now,))
-        conn.execute("INSERT INTO account_sessions VALUES(?,?,?)", (digest(value), row["id"], now + 43200))
-    return no_store({"session": value, "username": data.username})
+        conn.execute("INSERT INTO account_sessions VALUES(?,?,?)", (digest(value), row["id"], now + SESSION_TTL))
+    response = no_store({"username": data.username})
+    response.set_cookie(COOKIE, value, max_age=SESSION_TTL, path="/",
+                        secure=True, httponly=True, samesite="lax")
+    return response
 
 
 @router.post("/roku-links")
@@ -149,21 +222,12 @@ def qr(code: str, request: Request):
 @router.post("/roku-links/{code}/approve")
 def approve(code: str, request: Request):
     limit(request, "approve", 30)
-    authorization = request.headers.get("authorization", "")
-    if not authorization.startswith("Bearer ") or len(authorization) > 128:
-        raise HTTPException(401, "Inicia sesión en la PWA")
+    account = account_context(request, require_plan=True)
+    if not account:
+        raise HTTPException(401, "Inicia sesión con una cuenta que tenga una suscripción activa")
     now = int(time.time())
     with request.app.state.store.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        account = conn.execute(
-            """SELECT a.user_id FROM account_sessions a JOIN users u ON u.id=a.user_id
-               JOIN subscriptions s ON s.user_id=u.id
-               WHERE a.token_hash=? AND a.expires>? AND u.enabled=1 AND s.enabled=1
-               AND (s.expires_on IS NULL OR s.expires_on>=date('now'))""",
-            (digest(authorization[7:]), now),
-        ).fetchone()
-        if not account:
-            raise HTTPException(403, "La cuenta necesita una suscripción activa")
         if not conn.execute(
             "UPDATE roku_links SET user_id=? WHERE code=? AND user_id IS NULL AND expires>?",
             (account["user_id"], code, now),
@@ -174,6 +238,7 @@ def approve(code: str, request: Request):
 
 @router.post("/roku-links/{code}/poll")
 def poll(code: str, data: PairPoll, request: Request):
+    limit(request, "poll", 1200)
     now = int(time.time())
     with request.app.state.store.db() as conn:
         conn.execute("BEGIN IMMEDIATE")

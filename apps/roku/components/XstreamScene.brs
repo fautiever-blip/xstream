@@ -249,8 +249,12 @@ sub loadPage()
         renderCatalog()
         return
     end if
-    path = "/api/v1/catalog?type=" + section.kind + "&limit=13&offset=" + m.offset.ToStr() + "&sort=recent"
-    if section.genre <> "" then path = path + "&genre=" + section.genre
+    ' La búsqueda consulta todo el catálogo (películas, series y animados), no
+    ' solo la sección activa, para que encontrar por reparto o dirección sea útil.
+    kind = section.kind
+    if m.q <> "" then kind = "all"
+    path = "/api/v1/catalog?type=" + kind + "&limit=13&offset=" + m.offset.ToStr() + "&sort=recent"
+    if section.genre <> "" and m.q = "" then path = path + "&genre=" + section.genre
     if m.q <> "" then path = path + "&q="
     callApi("catalog", path, "catalogLoaded", invalid, "", false, m.q)
 end sub

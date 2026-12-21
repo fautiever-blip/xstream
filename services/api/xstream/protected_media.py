@@ -1,0 +1,137 @@
+import re
+import secrets
+import time
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response, StreamingResponse
+
+from .accounts import account_context
+from .store import digest
+
+router = APIRouter()
+CODE = re.compile(r"[A-Za-z0-9_-]{43}")
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS playback_grants(
+ token_hash TEXT PRIMARY KEY,
+ legacy_id TEXT NOT NULL,
+ web_session_hash TEXT REFERENCES account_sessions(token_hash) ON DELETE CASCADE,
+ device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+ expires INTEGER NOT NULL,
+ CHECK ((web_session_hash IS NOT NULL) <> (device_id IS NOT NULL))
+);
+"""
+HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+           "X-Content-Type-Options": "nosniff"}
+
+
+def setup_media(store):
+    with store.db() as conn:
+        conn.executescript(SCHEMA)
+
+
+def issue_grant(request, result, account, web_session):
+    ref = result.get("sessionId") if isinstance(result, dict) else None
+    if not isinstance(ref, str) or not SESSION_ID.fullmatch(ref) or result.get("hlsH264") != f"/hls_h264/{ref}.m3u8":
+        raise HTTPException(502, "El proveedor no devolvió una lista H.264 válida")
+    code = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with request.app.state.store.db() as conn:
+        conn.execute("DELETE FROM playback_grants WHERE expires < ?", (now,))
+        conn.execute(
+            "INSERT INTO playback_grants VALUES(?,?,?,?,?)",
+            (digest(code), ref, web_session, None if web_session else account["id"], now + 4 * 3600),
+        )
+    # Keep the old field name and prefix for Roku installations that already validate them.
+    public = {"hlsH264": f"/hls_h264/{code}.m3u8", "quality": "720p"}
+    # Exponer los idiomas de audio que reporta el proveedor (p.ej. "spa,spa,eng").
+    if isinstance(result, dict):
+        if result.get("audioInfo"):
+            public["audioInfo"] = result["audioInfo"]
+        if result.get("audioLangs"):
+            public["audioLangs"] = result["audioLangs"]
+        if result.get("encodeFormat"):
+            public["encodeFormat"] = result["encodeFormat"]
+    return public
+
+
+def checked_grant(request: Request, token: str):
+    if not CODE.fullmatch(token):
+        raise HTTPException(401, "Se requiere una sesión de reproducción")
+    now = int(time.time())
+    with request.app.state.store.db() as conn:
+        row = conn.execute("""
+            SELECT g.* FROM playback_grants g
+            LEFT JOIN devices d ON g.device_id=d.id
+            LEFT JOIN account_sessions a ON g.web_session_hash=a.token_hash
+            JOIN users u ON u.id=COALESCE(d.user_id,a.user_id)
+            JOIN subscriptions s ON s.user_id=u.id
+            WHERE g.token_hash=? AND g.expires>? AND u.enabled=1 AND s.enabled=1
+            AND (s.expires_on IS NULL OR s.expires_on>=date('now'))
+            AND (d.enabled=1 OR a.expires>?)
+        """, (digest(token), now, now)).fetchone()
+    if row is None:
+        raise HTTPException(401, "La sesión de reproducción venció")
+    if row["web_session_hash"] is not None:
+        account = account_context(request, require_plan=True)
+        if account is None or not secrets.compare_digest(account["token_hash"], row["web_session_hash"]):
+            raise HTTPException(401, "Inicia sesión con la cuenta que abrió este vídeo")
+    return row["legacy_id"]
+
+
+@router.get("/hls_h264/{grant}.m3u8")
+def master(grant: str, request: Request):
+    checked_grant(request, grant)
+    body = ("#EXTM3U\n#EXT-X-VERSION:3\n"
+            '#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS="avc1.4d401f,mp4a.40.2"\n'
+            f"/api/v1/media/{grant}/index.m3u8\n")
+    return Response(body, media_type="application/vnd.apple.mpegurl", headers=HEADERS)
+
+
+@router.get("/api/v1/media/{grant}/index.m3u8")
+async def playlist(grant: str, request: Request):
+    legacy_id = checked_grant(request, grant)
+    try:
+        response = await request.app.state.upstream.get(f"/hls_h264/{legacy_id}.m3u8")
+    except httpx.RequestError as exc:
+        raise HTTPException(503, "No se pudo obtener la lista de vídeo") from exc
+    if response.status_code != 200 or not response.text.startswith("#EXTM3U"):
+        raise HTTPException(503, "La lista de vídeo no está disponible")
+    lines = []
+    expected = re.compile(rf"/seg_h264/{re.escape(legacy_id)}/([0-9]+)\.ts")
+    for line in response.text.splitlines():
+        if line.startswith("#"):
+            # The original VOD endpoint has no external keys, audio groups or URI attributes.
+            if "URI=" in line.upper():
+                raise HTTPException(502, "Formato de lista no compatible")
+            lines.append(line)
+        elif line:
+            part = expected.fullmatch(line)
+            if not part:
+                raise HTTPException(502, "Formato de segmento no compatible")
+            lines.append(f"/api/v1/media/{grant}/{part[1]}.ts")
+    return Response("\n".join(lines)+"\n", media_type="application/vnd.apple.mpegurl", headers=HEADERS)
+
+
+@router.get("/api/v1/media/{grant}/{number}.ts")
+async def segment(grant: str, number: int, request: Request):
+    legacy_id = checked_grant(request, grant)
+    if number < 0 or number > 200000:
+        raise HTTPException(404, "Segmento no encontrado")
+    upstream = request.app.state.upstream
+    upstream_request = upstream.build_request("GET", f"/seg_h264/{legacy_id}/{number}.ts")
+    try:
+        response = await upstream.send(upstream_request, stream=True)
+    except httpx.RequestError as exc:
+        raise HTTPException(503, "Segmento temporalmente no disponible") from exc
+    if response.status_code != 200:
+        await response.aclose()
+        raise HTTPException(404 if response.status_code == 404 else 503, "Segmento no disponible")
+    async def body():
+        try:
+            async for chunk in response.aiter_bytes():
+                yield chunk
+        finally:
+            await response.aclose()
+    return StreamingResponse(body(), media_type="video/mp2t", headers=HEADERS)
