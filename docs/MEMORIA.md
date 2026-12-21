@@ -11,10 +11,11 @@
 - La PWA permite registrarse, iniciar sesión y autorizar el QR del Roku desde el iPhone. El QR caduca y se canjea una vez por una clave exclusiva del dispositivo. Las contraseñas y claves quedan fuera de Git.
 - La contraseña corta de administración funciona únicamente desde un túnel SSH de loopback. El panel público conserva su clave larga para separar las cuentas domésticas del acceso administrativo.
 
+- Cloudflare valida el certificado de origen para `ogcorps.com` y redirige HTTP a HTTPS con excepción para ACME. Cuentas y QR usan el dominio principal.
+
 ## Por comprobar
 
 - Instalar el ZIP en el Hisense Roku TV con las credenciales de desarrollador introducidas por el dueño.
 - Probar el foco, el QR, la carga de arte y el tiempo al primer fotograma en el televisor e iPhone físicos.
-- Encender HTTPS validado entre Cloudflare y el VPS para el dominio principal. Mientras Cloudflare llegue al VPS por HTTP, catálogo y segmentos usan el dominio principal y las operaciones de sesión usan el HTTPS alternativo anunciado por la API.
 - Validar GA4 con una propiedad real. Actividad y eventos locales quedan disponibles sin configurar GA4.
 - Incorporar en Roku la guía de TV en vivo, filtros avanzados y sincronización de favoritos entre dispositivos.
