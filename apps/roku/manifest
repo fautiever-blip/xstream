@@ -1,0 +1,9 @@
+title=Xstream
+major_version=0
+minor_version=1
+build_version=00001
+ui_resolutions=fhd
+mm_icon_focus_hd=pkg:/images/channel-hd.png
+mm_icon_focus_sd=pkg:/images/channel-sd.png
+splash_color=#09090B
+splash_min_time=0

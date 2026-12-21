@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -88,6 +89,12 @@ def create_app(db=CATALOG_DB, state_db=None):
     app = FastAPI(title="Xstream", version="1.0.0", lifespan=lifespan)
 
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
+    browser_origins = [value.strip() for value in os.getenv("XSTREAM_BROWSER_ORIGINS", "").split(",") if value.strip()]
+    if browser_origins:
+        app.add_middleware(
+            CORSMiddleware, allow_origins=browser_origins, allow_methods=["POST"],
+            allow_headers=["Authorization", "Content-Type"], max_age=600,
+        )
 
     def admin(credentials: Credentials):
         key = os.getenv("XSTREAM_ADMIN_TOKEN", "")

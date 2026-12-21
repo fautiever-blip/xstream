@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+lineage=${RENEWED_LINEAGE:-/var/lib/xstream-platform-cert/production/live/ogcorps.com}
+destination=/var/lib/xstream-platform/tls
+proxy=/opt/xstream-platform/tools/caddy-package/usr/bin/caddy
+config=/opt/xstream-platform/current/deploy/Caddyfile
+install -d -o root -g xstream-platform -m 0750 "$destination"
+install -o root -g xstream-platform -m 0640 "$lineage/fullchain.pem" "$destination/fullchain.pem.next"
+install -o root -g xstream-platform -m 0640 "$lineage/privkey.pem" "$destination/privkey.pem.next"
+mv "$destination/fullchain.pem.next" "$destination/fullchain.pem"
+mv "$destination/privkey.pem.next" "$destination/privkey.pem"
+if [ -S /run/xstream-platform-edge/admin.sock ]; then
+    "$proxy" reload --force --address unix//run/xstream-platform-edge/admin.sock --config "$config" --adapter caddyfile
+fi

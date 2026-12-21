@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="XstreamApi" extends="Task">
+  <interface>
+    <field id="url" type="string" />
+    <field id="bearer" type="string" />
+    <field id="jsonBody" type="string" />
+    <field id="result" type="assocarray" alwaysNotify="true" />
+  </interface>
+  <script type="text/brightscript" uri="pkg:/components/XstreamApi.brs" />
+</component>

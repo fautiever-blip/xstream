@@ -1,0 +1,13 @@
+[Unit]
+Description=Route incoming HTTP to the Xstream edge
+After=network-online.target xstream-platform-edge.service
+Requires=xstream-platform-edge.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/xstream-platform/current/deploy/public-routing enable
+ExecStop=/opt/xstream-platform/current/deploy/public-routing disable
+
+[Install]
+WantedBy=multi-user.target

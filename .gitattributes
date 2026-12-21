@@ -1,0 +1,4 @@
+deploy/** text eol=lf
+apps/roku/**/*.brs text eol=lf
+apps/roku/**/*.xml text eol=lf
+*.ttf binary

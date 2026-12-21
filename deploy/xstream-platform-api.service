@@ -1,0 +1,22 @@
+[Unit]
+Description=Xstream API v1 and administration
+After=network.target xstream.service
+
+[Service]
+Type=simple
+User=xstream-platform
+Group=xstream-platform
+WorkingDirectory=/opt/xstream-platform/current/services/api
+EnvironmentFile=/etc/xstream-platform/platform.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/xstream-platform/venv/bin/uvicorn xstream.main:app --host 127.0.0.1 --port 8090 --no-server-header --no-access-log
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xstream-platform
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

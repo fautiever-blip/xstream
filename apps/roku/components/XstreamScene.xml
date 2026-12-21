@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component name="XstreamScene" extends="Scene">
+  <script type="text/brightscript" uri="pkg:/components/XstreamScene.brs" />
+  <children>
+    <Rectangle width="1920" height="1080" color="0x09090BFF" />
+    <Poster id="logo" translation="[96,57]" width="250" height="64" loadDisplayMode="scaleToFit" uri="pkg:/images/wordmark.png" />
+    <Rectangle translation="[96,154]" width="1728" height="2" color="0x93052BFF" />
+    <Label id="headline" translation="[96,188]" width="1050" height="70" color="0xFAFAFCFF" text="Catálogo">
+      <Font role="font" uri="pkg:/fonts/sora.ttf" size="49" />
+    </Label>
+    <Label id="connection" translation="[1140,196]" width="680" height="54" horizAlign="right" color="0xB6B6C1FF" />
+    <Rectangle translation="[96,278]" width="790" height="622" color="0x19191EFF" />
+    <LabelList id="catalog" translation="[118,289]" itemSize="[746,66]" numRows="9"
+      color="0xFAFAFCFF" focusedColor="0xFAFAFCFF" itemSpacing="[0,1]"
+      vertFocusAnimationStyle="floatingFocus" focusBitmapUri="pkg:/images/focus.png">
+      <Font role="font" uri="pkg:/fonts/dm-sans.ttf" size="29" />
+      <Font role="focusedFont" uri="pkg:/fonts/dm-sans.ttf" size="29" />
+    </LabelList>
+    <Poster id="poster" translation="[954,278]" width="304" height="431" loadDisplayMode="scaleToFit" />
+    <Label id="title" translation="[1290,274]" width="530" height="126" color="0xFAFAFCFF" wrap="true">
+      <Font role="font" uri="pkg:/fonts/sora.ttf" size="37" />
+    </Label>
+    <Label id="summary" translation="[1290,420]" width="530" height="285" color="0xB6B6C1FF" wrap="true" />
+    <Label id="notice" translation="[954,740]" width="865" height="128" color="0xFF7485FF" wrap="true" />
+    <Rectangle translation="[96,924]" width="1728" height="2" color="0x19191EFF" />
+    <Label id="help" translation="[96,946]" width="1728" height="55" color="0xB6B6C1FF"
+      text="OK  Reproducir     ·     ← / →  Cambiar entre películas y series     ·     ✱  Vincular dispositivo" />
+    <Video id="video" translation="[0,0]" width="1920" height="1080" visible="false" />
+    <Timer id="heartbeat" repeat="true" duration="60" />
+  </children>
+</component>

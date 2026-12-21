@@ -1,0 +1,61 @@
+{
+	http_port 8088
+	https_port 8443
+	default_sni ogcorps.com
+	auto_https disable_redirects
+	admin unix//run/xstream-platform-edge/admin.sock
+}
+
+(public_xstream) {
+	encode gzip
+	@serviceWorker path /sw.js / /index.html /manifest.webmanifest
+	header @serviceWorker Cache-Control "no-cache"
+	@newBuild path /assets/*
+	header @newBuild Cache-Control "public, max-age=31536000, immutable"
+	header X-Content-Type-Options nosniff
+	@v1 path /api/v1/*
+	handle @v1 {
+		reverse_proxy 127.0.0.1:8090
+	}
+	@legacy path /api/* /hls/* /hls_h264/* /seg/* /seg_h264/*
+	handle @legacy {
+		reverse_proxy 127.0.0.1:80
+	}
+	handle {
+		root * /opt/xstream-platform/current/apps/pwa/dist
+		@home path /
+		handle @home {
+			rewrite * /index.html
+			file_server
+		}
+		@built file
+		handle @built {
+			file_server
+		}
+		handle {
+			reverse_proxy 127.0.0.1:80
+		}
+	}
+}
+
+http://:8088 {
+	@sensitive path /admin /admin/* /brand-assets/* /api/v1/admin/* /api/v1/events /api/v1/playback/*
+	handle @sensitive {
+		respond 404
+	}
+	handle {
+		import public_xstream
+	}
+}
+
+https://ogcorps.com:8443 {
+	tls /var/lib/xstream-platform/tls/fullchain.pem /var/lib/xstream-platform/tls/privkey.pem
+	@admin path /admin /admin/* /brand-assets/* /api/v1/admin/*
+	handle @admin {
+		header Cache-Control "no-store"
+		reverse_proxy 127.0.0.1:8090
+	}
+	handle {
+		import public_xstream
+	}
+}

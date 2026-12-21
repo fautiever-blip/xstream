@@ -97,6 +97,8 @@ export type Status = {
 
 export const base = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 
+const secureOrigin = (import.meta.env.VITE_XSTREAM_SECURE_ORIGIN || '').replace(/\/$/, '')
+const allowLegacyPlayback = import.meta.env.VITE_XSTREAM_LEGACY_PLAYBACK === 'true'
 type FetchOptions = { post?: boolean; timeout?: number; key?: string; json?: unknown }
 
 export async function api<T>(
@@ -112,7 +114,7 @@ export async function api<T>(
   const timer = setTimeout(abort, timeout)
   try {
     if (signal.aborted) controller.abort()
-    const res = await fetch(base + '/api/' + path, {
+    const res = await fetch((options.key ? secureOrigin || base : base) + '/api/' + path, {
       method: post ? 'POST' : 'GET',
       headers: {
         ...(options.key ? { Authorization: 'Bearer ' + options.key } : {}),
@@ -218,7 +220,7 @@ export function recordDeviceEvent(
 ) {
   const key = getDeviceKey()
   if (!versioned || !key) return
-  void fetch(base + '/api/v1/events', {
+  void fetch((secureOrigin || base) + '/api/v1/events', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
     body: JSON.stringify({ name, startup_ms: startupMs }),
@@ -231,8 +233,8 @@ export function playSession(
   params: PlayParams,
   signal: AbortSignal,
 ): Promise<PlayResult> {
-  if (versioned) {
-    const key = getDeviceKey()
+  const key = getDeviceKey()
+  if (versioned && (key || !allowLegacyPlayback)) {
     if (!key) return Promise.reject(new Error('Vincula este dispositivo desde Mi cuenta para reproducir.'))
     recordDeviceEvent('play_request')
     return api<PlayResult>('v1/playback/' + encodeURIComponent(contentId), signal, {

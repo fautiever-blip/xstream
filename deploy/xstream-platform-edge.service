@@ -1,0 +1,24 @@
+[Unit]
+Description=Xstream parallel edge proxy
+After=network-online.target xstream-platform-api.service
+Wants=network-online.target xstream-platform-api.service
+
+[Service]
+Type=simple
+RuntimeDirectory=xstream-platform-edge
+RuntimeDirectoryMode=0750
+User=xstream-platform
+Group=xstream-platform
+Environment=XDG_DATA_HOME=/var/lib/xstream-platform
+Environment=XDG_CONFIG_HOME=/var/lib/xstream-platform
+ExecStart=/opt/xstream-platform/tools/caddy-package/usr/bin/caddy run --config /opt/xstream-platform/current/deploy/Caddyfile --adapter caddyfile
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xstream-platform
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

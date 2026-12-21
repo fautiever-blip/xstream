@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+add_rule() {
+    /usr/sbin/iptables -w -t nat -C PREROUTING -i eth0 -p tcp --dport 80 -m comment --comment xstream-platform-edge -j REDIRECT --to-ports 8088 "$@"
+}
+case "${1:-}" in
+    enable)
+        if ! add_rule 2>/dev/null; then
+            /usr/sbin/iptables -w -t nat -I PREROUTING 1 -i eth0 -p tcp --dport 80 -m comment --comment xstream-platform-edge -j REDIRECT --to-ports 8088
+        fi
+        ;;
+    disable)
+        if add_rule 2>/dev/null; then
+            /usr/sbin/iptables -w -t nat -D PREROUTING -i eth0 -p tcp --dport 80 -m comment --comment xstream-platform-edge -j REDIRECT --to-ports 8088
+        fi
+        ;;
+    *) exit 2 ;;
+esac

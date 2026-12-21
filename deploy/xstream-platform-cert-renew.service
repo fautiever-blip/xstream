@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the Xstream HTTPS origin certificate
+After=network-online.target xstream-platform-edge.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/xstream-platform/tools/certbot/bin/certbot renew --quiet --config-dir /var/lib/xstream-platform-cert/production --work-dir /var/lib/xstream-platform-cert/work --logs-dir /var/lib/xstream-platform-cert/logs --deploy-hook /opt/xstream-platform/current/deploy/install-certificate
