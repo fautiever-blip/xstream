@@ -13,9 +13,10 @@
 
 - Cloudflare valida el certificado de origen para `ogcorps.com` y redirige HTTP a HTTPS con excepción para ACME. Cuentas y QR usan el dominio principal.
 
+- El Hisense ejecuta el paquete Xstream 0.2.0 (compilación 0.2.2). El instalador informó éxito, se comprobó la carga del catálogo y el iPhone vinculó el dispositivo. El QR entra por `/vincular/<código>` para evitar que una PWA en caché lo mande a Inicio.
+
 ## Por comprobar
 
-- Instalar el ZIP en el Hisense Roku TV con las credenciales de desarrollador introducidas por el dueño.
-- Probar el foco, el QR, la carga de arte y el tiempo al primer fotograma en el televisor e iPhone físicos.
+- Completar la prueba de reproducción en el Hisense y medir el tiempo hasta el primer fotograma. En el primer intento, el backend original devolvió 500 para Cyborg. El segmento de Dune: Parte dos sí respondió al probarlo por HTTPS.
 - Validar GA4 con una propiedad real. Actividad y eventos locales quedan disponibles sin configurar GA4.
 - Incorporar en Roku la guía de TV en vivo, filtros avanzados y sincronización de favoritos entre dispositivos.
