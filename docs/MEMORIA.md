@@ -15,8 +15,9 @@
 
 - El Hisense ejecuta el paquete Xstream 0.2.0 (compilación 0.2.2). El instalador informó éxito, se comprobó la carga del catálogo y el iPhone vinculó el dispositivo. El QR entra por `/vincular/<código>` para evitar que una PWA en caché lo mande a Inicio.
 
+- Reproducción HLS de Baby’s Day Out verificada en el Hisense desde el dominio principal. La telemetría del Roku registró el primer fotograma en 2,93 s y el origen sirvió los segmentos siguientes. El proveedor devolvió errores intermitentes en los primeros intentos y aceptó la solicitud posterior.
+
 ## Por comprobar
 
-- Completar la prueba de reproducción en el Hisense y medir el tiempo hasta el primer fotograma. En el primer intento, el backend original devolvió 500 para Cyborg. El segmento de Dune: Parte dos sí respondió al probarlo por HTTPS.
 - Validar GA4 con una propiedad real. Actividad y eventos locales quedan disponibles sin configurar GA4.
 - Incorporar en Roku la guía de TV en vivo, filtros avanzados y sincronización de favoritos entre dispositivos.
