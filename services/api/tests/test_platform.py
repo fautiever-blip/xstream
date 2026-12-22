@@ -8,6 +8,7 @@ import os
 
 from fastapi.testclient import TestClient
 
+from xstream.accounts import hash_password
 from xstream.main import create_app
 
 
@@ -38,6 +39,27 @@ def fixture(path):
 
 
 class PlatformTest(TestCase):
+    def test_panel_password_and_token_keep_local_access_separate(self):
+        settings = {
+            "XSTREAM_ADMIN_TOKEN": "t" * 40,
+            "XSTREAM_ADMIN_PASSWORD_HASH": hash_password("test-panel-password"),
+            "XSTREAM_LOCAL_ADMIN_HASH": hash_password("test-local-only"),
+        }
+        with TemporaryDirectory() as folder, patch.dict(os.environ, settings):
+            root = Path(folder)
+            with TestClient(create_app(root / "empty", root / "state.db")) as client:
+                def overview(key):
+                    return client.get("/api/v1/admin/overview", headers={
+                        "Authorization": "Bearer " + key, "X-Forwarded-For": "192.0.2.1",
+                    }).status_code
+
+                self.assertEqual(overview("test-panel-password"), 200)
+                self.assertEqual(overview("t" * 40), 200)
+                self.assertEqual(overview("test-local-only"), 401)
+                self.assertEqual(overview("test-wrong-password"), 401)
+                del os.environ["XSTREAM_ADMIN_PASSWORD_HASH"]
+                self.assertEqual(overview("test-panel-password"), 401)
+
     def test_catalog_search_and_editorial(self):
         with TemporaryDirectory() as folder:
             db = Path(folder) / "catalog.db"

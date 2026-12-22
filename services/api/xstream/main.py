@@ -132,12 +132,18 @@ def create_app(db=CATALOG_DB, state_db=None):
         candidate = credentials.credentials.encode() if credentials else b""
         if secrets.compare_digest(candidate, key.encode()):
             return
-        local_hash = os.getenv("XSTREAM_LOCAL_ADMIN_HASH", "")
         peer = request.client.host if request.client else ""
-        if candidate and len(candidate) <= 128 and peer in ("127.0.0.1", "::1") and not request.headers.get("x-forwarded-for"):
-            if re.fullmatch(r"[a-f0-9]{32}:[a-f0-9]{128}", local_hash):
-                salt = bytes.fromhex(local_hash.split(":")[0])
-                if secrets.compare_digest(hash_password(credentials.credentials, salt), local_hash):
+        if candidate and len(candidate) <= 128:
+            hashes = []
+            if len(credentials.credentials) >= 8:
+                hashes.append(os.getenv("XSTREAM_ADMIN_PASSWORD_HASH", ""))
+            if peer in ("127.0.0.1", "::1") and not request.headers.get("x-forwarded-for"):
+                hashes.append(os.getenv("XSTREAM_LOCAL_ADMIN_HASH", ""))
+            for stored in hashes:
+                if not re.fullmatch(r"[a-f0-9]{32}:[a-f0-9]{128}", stored):
+                    continue
+                salt = bytes.fromhex(stored.split(":")[0])
+                if secrets.compare_digest(hash_password(credentials.credentials, salt), stored):
                     return
         if candidate:
             auth_limit(request, "admin", 12)
