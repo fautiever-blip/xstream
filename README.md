@@ -1,11 +1,12 @@
 # Xstream
 
-Monorepo privado para la PWA, el panel y los clientes de TV de Xstream. La PWA y los nuevos clientes comparten la API `/api/v1`. El servicio de reproducción que ya funciona en el VPS sigue como origen local de HLS y TV en vivo.
+Monorepo para la PWA, el panel y los clientes de TV de Xstream. La PWA y los nuevos clientes comparten la API `/api/v1`. El servicio de reproducción que ya funciona en el VPS sigue como origen local de HLS y TV en vivo.
 
 | Carpeta | Contenido |
 | --- | --- |
 | `apps/pwa` | PWA existente, especificación de marca y referencias de pantallas |
 | `apps/roku` | Cliente SceneGraph, referencia visual y recursos de la UI Roku |
+| `apps/android-tv` | Android TV, controles DPAD y Media3 |
 | `apps/admin` | Panel para catálogo, usuarios, suscripciones, dispositivos y actividad |
 | `services/api` | FastAPI, acceso al catálogo existente, cuentas y telemetría en SQLite |
 | `packages/brand` | Logotipos, símbolo, fuentes y licencias del panel |
@@ -23,17 +24,15 @@ Requiere Node 22 y Python 3.11. En la raíz ejecuta `npm ci`. En `services/api` 
 | `XSTREAM_GA4_PROPERTY_ID` | Identificador numérico de la propiedad GA4 |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Ruta al JSON de la cuenta de servicio, guardado fuera del repositorio |
 
-Inicia `python -m uvicorn xstream.main:app --host 127.0.0.1 --port 8090` desde `services/api`. El panel queda en `http://127.0.0.1:8090/admin/` y OpenAPI en `/docs`. Inicia la PWA con `npm run dev --workspace xstream -- --host 127.0.0.1`. Vite envía `/api/v1/` a 8090 y las rutas anteriores al origen configurado mediante `XSTREAM_PROXY` (8081 por defecto). `VITE_XSTREAM_V1=false` permite compilar el cliente con las rutas anteriores durante una reversión.
+Inicia `python -m uvicorn xstream.main:app --host 127.0.0.1 --port 8090` desde `services/api`. Para usar sesiones en el navegador, sirve la PWA y la API en el mismo origen HTTPS. Configura `XSTREAM_PWA_ORIGIN` con el origen de ese despliegue. El panel reside en `/admin/`.
 
-Para reproducir en la PWA, crea un usuario en el panel, activa su suscripción y vincula un dispositivo de plataforma PWA. Guarda la clave que muestra el panel en **Mi cuenta**. Las suscripciones son permisos domésticos con vencimiento opcional. Admiten revocar acceso y se gestionan manualmente.
+## Clientes y publicación
 
-Los carteles y fotogramas de terceros se suministran por separado en `apps/pwa/public/art` con los archivos permitidos de la instalación existente. El repositorio incluye los recursos de identidad, las licencias de fuentes y las referencias editoriales. La caché inicial incluye el arte principal cuando está disponible y carga las demás imágenes y la biblioteca HLS bajo demanda.
+Consulta el [contrato vigente de TV, sesiones y dispositivos](docs/TV-04.md), la [instalación en Roku](apps/roku/README.md) y la [compilación de Android TV](apps/android-tv/README.md). El registro en la PWA requiere activación y un plan del administrador. La cámara de la PWA escanea el código de cada televisor. El navegador no necesita introducir claves del panel.
 
-## Publicar en la red doméstica
+Publica `apps/pwa/dist` en la raíz de HTTPS. La aplicación usa `/api/v1` y el manifiesto protegido `/hls_h264/`. Conserva el origen de medios solo en la red privada. El proxy debe bloquear las rutas antiguas de vídeo. Revisa `deploy/Caddyfile` y `deploy/xstream-platform-api-v04.service`.
 
-Sirve `apps/pwa/dist` en la raíz de un origen HTTPS privado. Envía `/api/v1/`, `/admin/` y `/brand-assets/` a 8090. Envía las rutas de medios `/hls/`, `/hls_h264/`, `/seg/`, `/seg_h264/` y los endpoints anteriores que use la PWA al servicio de origen. Conserva Range y los tipos MIME de los medios. Separa `/sw.js` de la caché del proxy y excluye el panel, la API y las sesiones de vídeo de cachés compartidas. Conserva el límite de espera de 95 segundos para reproducción.
-
-El control por usuario se aplica al inicio de sesión de reproducción en la API v1. El origen y sus rutas HLS anteriores están diseñados para una red privada. Limita el acceso mediante LAN o VPN. Antes de una publicación pública se requiere autorización por sesión también en listas y segmentos, además de protección de los endpoints anteriores.
+El arte del catálogo se suministra por separado en `apps/pwa/public/art`. No añadas datos de usuarios, archivos de entorno, credenciales ni material privado al repositorio.
 
 ## Google Analytics
 
@@ -47,7 +46,7 @@ Consulta el [contrato de clientes](docs/api-tv.md) y la [guía de marca publicad
 npm test
 npm run build
 cd services/api
-python -m unittest discover -s tests -p test_platform.py
+python -m unittest discover -s tests
 ```
 
 ## Seguimiento

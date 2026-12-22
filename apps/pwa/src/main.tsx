@@ -5,6 +5,10 @@ import '@fontsource-variable/outfit'
 import './style.css'
 import App from './App'
 import { preconnect } from './api'
+try {
+  localStorage.removeItem('xs.1.deviceKey')
+  sessionStorage.removeItem('xs.1.account')
+} catch { /* Private browsing can deny storage. */ }
 preconnect()
 document.addEventListener('contextmenu', (event) => {
   if (event.target instanceof Element && event.target.closest('a,button,img,svg')) event.preventDefault()

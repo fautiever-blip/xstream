@@ -13,11 +13,17 @@
 	@newBuild path /assets/*
 	header @newBuild Cache-Control "public, max-age=31536000, immutable"
 	header X-Content-Type-Options nosniff
-	@v1 path /api/v1/*
+	header Referrer-Policy "no-referrer"
+	@v1 path /api/v1/* /hls_h264/*
 	handle @v1 {
-		reverse_proxy 127.0.0.1:8091
+		reverse_proxy 127.0.0.1:8094
 	}
-	@legacy path /api/* /hls/* /hls_h264/* /seg/* /seg_h264/*
+	@oldMedia path /api/play /api/play/* /api/stream /api/stream/* /hls/* /seg/* /seg_h264/*
+	handle @oldMedia {
+		header Cache-Control "private, no-store"
+		respond 401
+	}
+	@legacy path /api/health /api/vod /api/vod/* /api/catalogo /api/catalog/genres /api/catalog/actors /api/live
 	handle @legacy {
 		reverse_proxy 127.0.0.1:80
 	}
@@ -32,14 +38,18 @@
 		handle @built {
 			file_server
 		}
-		handle {
+		@olderAssets path /assets/* /art/* /icons/* /*.woff2 /favicon.ico
+		handle @olderAssets {
 			reverse_proxy 127.0.0.1:80
+		}
+		handle {
+			respond 404
 		}
 	}
 }
 
 http://:8088 {
-	@sensitive path /admin /admin/* /brand-assets/* /api/v1/admin/* /api/v1/events /api/v1/playback/* /api/v1/accounts/* /api/v1/roku-links /api/v1/roku-links/*
+	@sensitive path /api/v1/* /admin /admin/* /brand-assets/* /api/v1/admin/* /hls_h264/* /api/v1/media/* /api/v1/events /api/v1/playback/* /api/v1/accounts/* /api/v1/roku-links /api/v1/roku-links/*
 	handle @sensitive {
 		respond 404
 	}
@@ -54,7 +64,7 @@ https://ogcorps.com:8443 {
 	@admin path /admin /admin/* /brand-assets/* /api/v1/admin/*
 	handle @admin {
 		header Cache-Control "no-store"
-		reverse_proxy 127.0.0.1:8091
+		reverse_proxy 127.0.0.1:8094
 	}
 	handle {
 		import public_xstream

@@ -1,16 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component name="XstreamScene" extends="Scene">
-  <script type="text/brightscript" uri="pkg:/components/XstreamScene.brs" />
+  <script type="text/brightscript" uri="pkg:/components/XstreamScene.brs"/>
   <children>
-    <Rectangle width="1920" height="1080" color="0x09090BFF" />
-    <Group id="catalogView">
-      <Group id="catalogContent" />
-      <Group id="catalogFocus" />
-    </Group>
-    <Group id="detailView" visible="false" />
-    <Group id="modalView" visible="false" />
-    <Video id="video" width="1920" height="1080" visible="false" />
-    <Timer id="heartbeat" repeat="true" duration="60" />
-    <Timer id="linkTimer" repeat="true" duration="3" />
+    <Rectangle width="1920" height="1080" color="0x09090BFF"/>
+    <Video enableUI="false" id="video" width="1920" height="1080" visible="false"/>
+    <Group id="transport" visible="false"/>
+    <Timer id="tick" repeat="true" duration="1"/>
+    <Group id="page"/>
+    <Group id="outline"/>
+    <Group id="modalView" visible="false"/>
+    <Group id="notice"/>
+    <Timer id="pulse" repeat="true" duration="30"/>
+    <Timer id="linkTimer" repeat="true" duration="4"/>
+    <Timer id="hide" duration="3"/>
   </children>
 </component>

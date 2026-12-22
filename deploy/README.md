@@ -1,3 +1,5 @@
+> Documento histórico. Para las cuentas, los clientes y la instalación actual consulta [Xstream 0.4](../docs/TV-04.md).
+
 # Despliegue de Xstream en paralelo
 
 El backend anterior conserva el puerto local 80 y sus datos. FastAPI v1 escucha en 127.0.0.1:8090 y lee el mismo SQLite de catálogo. La base del panel y las claves de dispositivos están en `/var/lib/xstream-platform`. Los archivos de una versión se sirven desde el enlace `/opt/xstream-platform/current`.

@@ -1,5 +1,5 @@
 import AccountLink from './AccountLink'
-import { getDeviceKey, saveDeviceKey, recordDeviceEvent } from './api'
+import { enrich } from './catalog'
 import { Select } from './Select'
 import { useState, useEffect, useRef, lazy, Suspense } from 'react'
 
@@ -12,7 +12,9 @@ const Brand = lazy(() => import('./Brand'))
 function useLocal<T>(key: string, initial: T) {
   const [value, set] = useState<T>(() => {
     try {
-      return JSON.parse(localStorage.getItem('xs.1.' + key) || 'null') ?? initial
+      return (
+        JSON.parse(localStorage.getItem('xs.1.' + key) || 'null') ?? initial
+      )
     } catch {
       return initial
     }
@@ -40,7 +42,8 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
       key={slug}
       href={'#/' + slug}
       aria-current={
-        route === slug || (slug === 'catalogo' && ['coleccion', 'buscar'].includes(route))
+        route === slug ||
+        (slug === 'catalogo' && ['coleccion', 'buscar'].includes(route))
           ? 'page'
           : undefined
       }
@@ -83,18 +86,23 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
       </nav>
       {open && (
         <Modal title="Notificaciones" close={() => set(false)}>
-          <a className="news" href="#/coleccion/estrenos" onClick={() => set(false)}>
+          <a
+            className="news"
+            href="#/coleccion/estrenos"
+            onClick={() => set(false)}
+          >
             <Icon name="film-strip" size={31} />
             <span>
-              <strong>Nuevas incorporaciones</strong>Superman, Mickey 17 y cinco títulos más en el
-              catálogo.
+              <strong>Nuevas incorporaciones</strong>Superman, Mickey 17 y cinco
+              títulos más en el catálogo.
             </span>
             <Icon name="caret-right" />
           </a>
           <a className="news" href="#/cuenta" onClick={() => set(false)}>
             <Icon name="device-mobile" size={31} />
             <span>
-              <strong>Personaliza tu perfil</strong>Elige el idioma y la calidad de reproducción.
+              <strong>Personaliza tu perfil</strong>Elige el idioma y la calidad
+              de reproducción.
             </span>
             <Icon name="caret-right" />
           </a>
@@ -124,21 +132,24 @@ function Footer() {
             <>
               <h3>Instalar Xstream</h3>
               <p>
-                En Safari, abre Compartir y elige Añadir a pantalla de inicio. En Chrome, abre el menú y
-                selecciona Instalar aplicación.
+                En Safari, abre Compartir y elige Añadir a pantalla de inicio.
+                En Chrome, abre el menú y selecciona Instalar aplicación.
               </p>
               <h3>Si el vídeo no arranca</h3>
               <p>
-                Comprueba tu conexión y elige 720p. La versión Full HD puede tardar más de un minuto. La
-                guía de TV identifica con «En vivo» los canales con señal conectada.
+                Comprueba tu conexión y elige 720p. La versión Full HD puede
+                tardar más de un minuto. La guía de TV identifica con «En vivo»
+                los canales con señal conectada.
               </p>
             </>
           ) : (
             <>
               <p>
-                El perfil, tu lista y el historial se guardan en este navegador. Cualquier persona con
-                acceso al dispositivo puede verlos. Las búsquedas y solicitudes de vídeo se envían al
-                servidor de Xstream y las carátulas pueden cargarse desde servidores externos.
+                El perfil es local. Mi lista y el historial se sincronizan con
+                tu cuenta. Cualquier persona con acceso al dispositivo puede
+                verlos. Las búsquedas y solicitudes de vídeo se envían al
+                servidor de Xstream y las carátulas pueden cargarse desde
+                servidores externos.
               </p>
               {history.length > 0 && (
                 <button
@@ -159,19 +170,19 @@ function Footer() {
   )
 }
 function Account() {
-  const { settings, configure, toast, list, history, track, favorites } = useApp()
-  const [deviceKey, editDeviceKey] = useState(getDeviceKey)
+  const { settings, configure, toast, list, history, track, favorites } =
+    useApp()
   const [draft, edit] = useState(settings),
     [confirm, set] = useState(false)
   return (
     <div className="wrap page account">
-      <h1>Mi cuenta</h1>
+      <h1>Mi perfil</h1>
       <div className="accountGrid">
         <aside>
           <Avatar index={settings.avatar} />
           <h2>{settings.name}</h2>
           <p>Perfil local · Este dispositivo</p>
-          <a href="#/acceso">Iniciar sesión o registrarme</a>
+          <a href="#/acceso">Administrar mi cuenta</a>
           <a href="#/lista">
             Mi lista <b>{list.length}</b>
           </a>
@@ -186,9 +197,11 @@ function Account() {
           onSubmit={(e) => {
             e.preventDefault()
             if (!draft.name.trim()) return
-            configure({ ...draft, watched: settings.watched, name: draft.name.trim() })
-            saveDeviceKey(deviceKey)
-            recordDeviceEvent('heartbeat')
+            configure({
+              ...draft,
+              watched: settings.watched,
+              name: draft.name.trim(),
+            })
             toast('Cambios guardados')
           }}
         >
@@ -215,19 +228,13 @@ function Account() {
               </button>
             ))}
           </div>
-          <h2>Dispositivo Xstream</h2>
-          <label>
-            Clave de vinculación del panel
-            <input type="password" autoComplete="off" value={deviceKey}
-              onChange={(e) => editDeviceKey(e.target.value)} />
-          </label>
           <h2>Reproducción</h2>
           <Select
             caption
             label="Calidad de películas"
-            value={draft.quality}
+            value="720"
             set={(quality) => edit({ ...draft, quality })}
-            options={{ '720': 'HD · 720p', '1080': 'Full HD · 1080p' }}
+            options={{ '720': 'HD · 720p' }}
           />
           <Select
             caption
@@ -251,7 +258,7 @@ function Account() {
       </div>
       {confirm && (
         <Modal title="¿Borrar historial?" close={() => set(false)}>
-          <p>Perderás el progreso de películas y episodios en este dispositivo.</p>
+          <p>Se borrará el historial de todos los dispositivos de tu cuenta.</p>
           <div className="buttons">
             <button className="btn secondary" onClick={() => set(false)}>
               Cancelar
@@ -279,23 +286,13 @@ function currentLocation() {
 
 export default function App() {
   const lastBrowse = useRef('#/catalogo')
-  useEffect(() => {
-    const ping = () => { if (document.visibilityState === 'visible') recordDeviceEvent('heartbeat') }
-    ping()
-    const timer = window.setInterval(ping, 60000)
-    document.addEventListener('visibilitychange', ping)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', ping)
-    }
-  }, [])
   const [path, navigate] = useState(currentLocation),
     [scrolled, change] = useState(false)
   const [, route, slug, episode] = path.split('?')[0].split('/')
   const [settings, configure] = useLocal<Settings>('profile', defaults),
-    [list, setList] = useLocal<Item[]>('list', []),
+    [list, setList] = useState<Item[]>([]),
     [favorites, setFavorites] = useLocal<string[]>('channels', []),
-    [history, setHistory] = useLocal<Progress[]>('history', [])
+    [history, setHistory] = useState<Progress[]>([])
   const [message, show] = useState(''),
     timer = useRef(0)
   const main = useRef<HTMLElement>(null),
@@ -306,16 +303,21 @@ export default function App() {
     timer.current = window.setTimeout(() => show(''), 2900)
   }
   useEffect(() => {
-    const offlineUnavailable = () => toast('No se pudo activar el modo sin conexión.')
+    const offlineUnavailable = () =>
+      toast('No se pudo activar el modo sin conexión.')
     window.addEventListener('offlineUnavailable', offlineUnavailable)
     const onHash = (e: HashChangeEvent) => {
       const oldPath = new URL(e.oldURL).hash || '#/'
-      if (location.hash.startsWith('#/titulo/') && !/^#\/(ver|titulo)\//.test(oldPath))
+      if (
+        location.hash.startsWith('#/titulo/') &&
+        !/^#\/(ver|titulo)\//.test(oldPath)
+      )
         lastBrowse.current = oldPath
       positions.current.set(oldPath, main.current?.scrollTop || 0)
       navigate(currentLocation())
     }
-    const quota = () => toast('No se pudieron guardar los cambios en este dispositivo.')
+    const quota = () =>
+      toast('No se pudieron guardar los cambios en este dispositivo.')
     window.addEventListener('quota', quota)
     window.addEventListener('hashchange', onHash)
     return () => {
@@ -332,12 +334,16 @@ export default function App() {
     main.current!.scrollTop = y
     change(y > 32)
     const restore = new ResizeObserver(() => {
-      if (main.current && main.current.scrollHeight > y + main.current.clientHeight) {
+      if (
+        main.current &&
+        main.current.scrollHeight > y + main.current.clientHeight
+      ) {
         main.current.scrollTop = y
         restore.disconnect()
       }
     })
-    if (y) restore.observe(main.current!.firstElementChild!)
+    if (y && main.current?.firstElementChild)
+      restore.observe(main.current.firstElementChild)
     const id = setTimeout(() => restore.disconnect(), 1500)
     document.title =
       'Xstream · ' +
@@ -357,17 +363,94 @@ export default function App() {
       restore.disconnect()
     }
   }, [path, route, slug])
-  function save(v: Item) {
+  useEffect(() => {
+    let active: AbortController | null = null
+    const sync = async () => {
+      if (document.hidden) return
+      active?.abort()
+      const ac = (active = new AbortController())
+      try {
+        const res = await fetch('/api/v1/accounts/library', {
+          signal: ac.signal,
+          cache: 'no-store',
+        })
+        if (res.status === 401) {
+          setList([])
+          setHistory([])
+          return
+        }
+        if (!res.ok) return
+        const data = await res.json()
+        if (!ac.signal.aborted) {
+          setList(data.list.map(enrich))
+          setHistory(
+            data.history.map((p: Progress) => ({ ...p, item: enrich(p.item) })),
+          )
+        }
+      } catch {
+        /* keep the current screen while the connection recovers */
+      }
+    }
+    sync()
+    window.addEventListener('accountchange', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      active?.abort()
+      window.removeEventListener('accountchange', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [route === 'lista'])
+  async function writeLibrary(data: object, clear = false) {
+    try {
+      const r = await fetch(
+        '/api/v1/accounts/library' + (clear ? '/clear' : ''),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+          keepalive: true,
+        },
+      )
+      if (r.status === 401) {
+        window.dispatchEvent(new Event('accountchange'))
+        return false
+      }
+      if (!r.ok) throw Error()
+      return true
+    } catch {
+      toast('No se pudo sincronizar tu lista.')
+      return false
+    }
+  }
+  async function save(v: Item) {
     const found = list.some((x) => x.contentId === v.contentId)
-    setList(found ? list.filter((x) => x.contentId !== v.contentId) : [v, ...list])
+    if (!(await writeLibrary({ content: v.contentId, favorite: !found }))) {
+      toast('Inicia sesión para guardar títulos en Mi lista.')
+      return
+    }
+    setList((old) =>
+      found
+        ? old.filter((x) => x.contentId !== v.contentId)
+        : [v, ...old.filter((x) => x.contentId !== v.contentId)],
+    )
     toast(found ? 'Eliminado de Mi lista' : 'Añadido a Mi lista')
   }
   function favorite(key: string) {
     const found = favorites.includes(key)
-    setFavorites(found ? favorites.filter((k) => k !== key) : [key, ...favorites])
+    setFavorites(
+      found ? favorites.filter((k) => k !== key) : [key, ...favorites],
+    )
     toast(found ? 'Canal eliminado de favoritos' : 'Canal guardado')
   }
   function track(p: Progress | null) {
+    if (p)
+      void writeLibrary({
+        content: p.item.contentId,
+        position: Math.round(p.time * 1000),
+        duration: Math.round(p.duration * 1000),
+        episode: p.episode,
+      })
+    else void writeLibrary({}, true)
     setHistory((old) => {
       if (!p) return []
       const rest = old.filter((x) => x.item.contentId !== p.item.contentId)
@@ -376,27 +459,63 @@ export default function App() {
   }
   return (
     <AppState.Provider
-      value={{ settings, configure, toast, save, list, favorites, favorite, history, track }}
+      value={{
+        settings,
+        configure,
+        toast,
+        save,
+        list,
+        favorites,
+        favorite,
+        history,
+        track,
+      }}
     >
       <Header key={route} route={route} scrolled={scrolled} />
       <main ref={main} onScroll={(e) => change(e.currentTarget.scrollTop > 32)}>
         <div key={route === 'tv' ? 'tv' : path} className="screen">
           <Suspense fallback={<Loader />}>
             {route === 'tv' ? (
-              <Live favoritesOnly={slug === 'favoritos'} channelId={slug || ''} />
-            ) : route === 'vincular' || route === 'acceso' ? (
-              <AccountLink code={route === 'vincular' ? slug : undefined} />
-            ) : route === 'cuenta' ? (
-              <Account />
+              <AccountLink playback>
+                <Live
+                  favoritesOnly={slug === 'favoritos'}
+                  channelId={slug || ''}
+                />
+              </AccountLink>
+            ) : [
+                'cuenta',
+                'vincular',
+                'acceso',
+                'registro',
+                'escanear',
+              ].includes(route) ? (
+              <AccountLink
+                code={route === 'vincular' ? slug : undefined}
+                register={route === 'registro'}
+                scan={route === 'escanear'}
+              />
+            ) : route === 'perfil' ? (
+              <AccountLink>
+                <Account />
+              </AccountLink>
             ) : route === 'marca' ? (
               <Brand />
             ) : ['catalogo', 'buscar', 'lista', 'coleccion'].includes(route) ? (
               <Browse route={route} slug={slug} />
-            ) : ['titulo', 'ver'].includes(route) ? (
+            ) : route === 'ver' ? (
+              <AccountLink playback>
+                <Details
+                  back={lastBrowse.current}
+                  id={slug}
+                  watching
+                  episode={Math.max(1, Number(episode) || 1)}
+                />
+              </AccountLink>
+            ) : route === 'titulo' ? (
               <Details
                 back={lastBrowse.current}
                 id={slug}
-                watching={route === 'ver'}
+                watching={false}
                 episode={Math.max(1, Number(episode) || 1)}
               />
             ) : (
@@ -408,9 +527,15 @@ export default function App() {
       </main>
       {message && (
         <div role="status" className="toast">
-          <Icon name={message.startsWith('No ') ? 'warning-circle' : 'check-circle'} />
+          <Icon
+            name={message.startsWith('No ') ? 'warning-circle' : 'check-circle'}
+          />
           {message}
-          <button className="icon" aria-label="Cerrar aviso" onClick={() => show('')}>
+          <button
+            className="icon"
+            aria-label="Cerrar aviso"
+            onClick={() => show('')}
+          >
             <Icon name="x" size={16} />
           </button>
         </div>

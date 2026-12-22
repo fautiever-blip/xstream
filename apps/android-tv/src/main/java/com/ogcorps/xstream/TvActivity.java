@@ -1,0 +1,883 @@
+package com.ogcorps.xstream;
+
+import android.app.Activity;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.view.*;
+import android.widget.*;
+import androidx.media3.common.*;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.ui.PlayerView;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+@UnstableApi
+public final class TvActivity extends Activity {
+  static final String HOST = "https://ogcorps.com";
+  final Handler ui = new Handler(Looper.getMainLooper());
+  final ExecutorService io = Executors.newFixedThreadPool(3);
+  final ThreadPoolExecutor pictures = (ThreadPoolExecutor) Executors.newFixedThreadPool(5);
+  final LruCache<String, Bitmap> cache =
+      new LruCache<String, Bitmap>(20 * 1024 * 1024) {
+        protected int sizeOf(String k, Bitmap b) {
+          return b.getByteCount();
+        }
+      };
+  final Map<String, Typeface> fonts = new HashMap<>();
+  final Map<String, JSONObject> actions = new LinkedHashMap<>();
+  final Map<String, View> fills = new HashMap<>();
+  final ArrayDeque<Entry> stack = new ArrayDeque<>();
+  final Runnable pulse =
+      new Runnable() {
+        public void run() {
+          if (clock != null)
+            clock.setText(
+                android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()));
+          if (!token.isEmpty()) {
+            report();
+            request(
+                "events",
+                obj("name", "heartbeat"),
+                response -> {
+                  if (response.optInt("_status") == 401) expired();
+                });
+          }
+          ui.postDelayed(this, 30000);
+        }
+      };
+
+  static final class Entry {
+    JSONObject state;
+    String focus;
+
+    Entry(JSONObject s, String f) {
+      state = s;
+      focus = f;
+    }
+  }
+
+  FrameLayout host, canvas, page, fixed, scrolling, pair;
+  PlayerView video;
+  ExoPlayer player;
+  View frame, highlight;
+  TextView clock, pinText, notice;
+  JSONObject state = obj("page", "0202"), playing, view;
+  String token = "", focus = "", last = "", pin = "", prefs = "000000";
+  boolean busy, failed, linking, overlay;
+  int generation, videoDepth;
+  Entry beforeVideo;
+
+  private static JSONObject obj(Object... entries) {
+    JSONObject o = new JSONObject();
+    try {
+      for (int n = 0; n < entries.length; n += 2) o.put((String) entries[n], entries[n + 1]);
+    } catch (Exception e) {
+      throw new IllegalArgumentException(e);
+    }
+    return o;
+  }
+
+  static void put(JSONObject data, String key, Object value) {
+    try {
+      data.put(key, value);
+    } catch (Exception e) {
+      throw new IllegalArgumentException(e);
+    }
+  }
+
+  @Override
+  public void onCreate(Bundle saved) {
+    super.onCreate(saved);
+    token = DeviceSession.read(this);
+    getWindow().getDecorView().setSystemUiVisibility(5894);
+    host = new FrameLayout(this);
+    host.setBackgroundColor(Color.BLACK);
+    setContentView(host);
+    video = new PlayerView(this);
+    host.addView(video, new FrameLayout.LayoutParams(-1, -1));
+    video.setVisibility(View.GONE);
+    canvas = group(host);
+    canvas.setBackgroundColor(Color.rgb(9, 9, 11));
+    canvas.setPivotX(0);
+    canvas.setPivotY(0);
+    host.addOnLayoutChangeListener(
+        (v, l, t, r, b, ol, ot, or, ob) -> {
+          float scale = Math.min((r - l) / 1920f, (b - t) / 1080f);
+          canvas.setScaleX(scale);
+          canvas.setScaleY(scale);
+          canvas.setTranslationX((r - l - 1920 * scale) / 2);
+          canvas.setTranslationY((b - t - 1080 * scale) / 2);
+        });
+    page = group(canvas);
+    frame = new View(this);
+    GradientDrawable outline = new GradientDrawable();
+    outline.setStroke(5, Color.rgb(250, 250, 252));
+    outline.setCornerRadius(12);
+    frame.setBackground(outline);
+    canvas.addView(frame, params(0, 0, 0, 0));
+    pair = group(canvas);
+    pair.setVisibility(View.GONE);
+    notice = label(canvas, 306, 900, 1308, 93, "", 30, "FAFAFC", "DMSans-SemiBold", "center");
+    notice.setBackgroundColor(0xff25252d);
+    notice.setVisibility(View.GONE);
+    image(page, 720, 456, 480, 122, "logo");
+    load();
+  }
+
+  static FrameLayout.LayoutParams params(int x, int y, int w, int h) {
+    FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h);
+    p.leftMargin = x;
+    p.topMargin = y;
+    return p;
+  }
+
+  FrameLayout group(FrameLayout parent) {
+    FrameLayout g = new FrameLayout(this);
+    parent.addView(g, params(0, 0, 1920, 1080));
+    return g;
+  }
+
+  int color(String raw) {
+    if (raw.length() == 8) raw = raw.substring(6) + raw.substring(0, 6);
+    return Color.parseColor("#" + raw);
+  }
+
+  View box(FrameLayout p, int x, int y, int w, int h, String color) {
+    View v = new View(this);
+    v.setBackgroundColor(color(color));
+    p.addView(v, params(x, y, w, h));
+    return v;
+  }
+
+  TextView label(
+      FrameLayout p,
+      int x,
+      int y,
+      int w,
+      int h,
+      String text,
+      int size,
+      String col,
+      String font,
+      String align) {
+    TextView v = new TextView(this);
+    Typeface tf = fonts.get(font);
+    if (tf == null) {
+      tf = Typeface.createFromAsset(getAssets(), font + ".ttf");
+      fonts.put(font, tf);
+    }
+    v.setTypeface(tf);
+    v.setTextSize(0, size);
+    v.setTextColor(color(col));
+    v.setIncludeFontPadding(false);
+    v.setEllipsize(TextUtils.TruncateAt.END);
+    v.setMaxLines(h >= size * 2.5 ? Math.max(1, (int) (h / (size * 1.3))) : 1);
+    v.setGravity(
+        Gravity.CENTER_VERTICAL
+            | ("center".equals(align)
+                ? Gravity.CENTER_HORIZONTAL
+                : "right".equals(align) ? Gravity.RIGHT : Gravity.LEFT));
+    v.setText(text);
+    p.addView(v, params(x, y, w, h));
+    return v;
+  }
+
+  void image(FrameLayout p, int x, int y, int w, int h, String src) {
+    ImageView v = new ImageView(this);
+    boolean remote = src.startsWith("https://") || src.startsWith("/");
+    v.setScaleType(
+        src.equals("gradient")
+            ? ImageView.ScaleType.FIT_XY
+            : src.startsWith("https://")
+                ? ImageView.ScaleType.CENTER_CROP
+                : ImageView.ScaleType.FIT_CENTER);
+    p.addView(v, params(x, y, w, h));
+    String key = src + "@" + w;
+    Bitmap old = cache.get(key);
+    if (old != null) {
+      v.setImageBitmap(old);
+      return;
+    }
+    int epoch = generation;
+    pictures.execute(
+        () -> {
+          HttpURLConnection con = null;
+          try {
+            if (remote) {
+              con =
+                  (HttpURLConnection)
+                      new URL(src.startsWith("/") ? HOST + src : src).openConnection();
+              con.setConnectTimeout(6000);
+              con.setReadTimeout(10000);
+            }
+            try (InputStream in = remote ? con.getInputStream() : getAssets().open(src + ".png")) {
+              byte[] bytes = read(in, 10000000);
+              BitmapFactory.Options opt = new BitmapFactory.Options();
+              opt.inJustDecodeBounds = true;
+              BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opt);
+              opt.inJustDecodeBounds = false;
+              opt.inSampleSize = 1;
+              while (opt.outWidth / opt.inSampleSize > w * 2
+                  || opt.outHeight / opt.inSampleSize > Math.max(256, h * 3)) opt.inSampleSize *= 2;
+              Bitmap result = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opt);
+              if (result == null) return;
+              if (!src.contains("qr.png")) cache.put(key, result);
+              ui.post(
+                  () -> {
+                    if (epoch == generation && !isDestroyed()) v.setImageBitmap(result);
+                  });
+            }
+          } catch (Exception ignored) {
+          } finally {
+            if (con != null) con.disconnect();
+          }
+        });
+  }
+
+  static byte[] read(InputStream input, int max) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    int count;
+    while ((count = input.read(buf)) != -1) {
+      if (out.size() + count > max) throw new IOException("Respuesta demasiado grande");
+      out.write(buf, 0, count);
+    }
+    return out.toByteArray();
+  }
+
+  void request(String path, JSONObject data, Consumer<JSONObject> done) {
+    final String secret = token;
+    io.execute(
+        () -> {
+          HttpURLConnection c = null;
+          JSONObject result;
+          try {
+            c = (HttpURLConnection) new URL(HOST + "/api/v1/" + path).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(11000);
+            c.setReadTimeout(path.startsWith("playback/") ? 98000 : 22000);
+            c.setRequestProperty("Content-Type", "application/json");
+            if (!secret.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + secret);
+            c.setDoOutput(true);
+            try (OutputStream os = c.getOutputStream()) {
+              os.write(data.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int status = c.getResponseCode();
+            try (InputStream input = status >= 400 ? c.getErrorStream() : c.getInputStream()) {
+              result =
+                  status == 204 || input == null
+                      ? obj()
+                      : new JSONObject(new String(read(input, 1500000), StandardCharsets.UTF_8));
+              put(result, "_status", status);
+            }
+          } catch (Exception e) {
+            result = obj("_status", 0, "detail", "No se pudo conectar con Xstream");
+          } finally {
+            if (c != null) c.disconnect();
+          }
+          JSONObject answer = result;
+          ui.post(
+              () -> {
+                if (!isDestroyed() && token.equals(secret)) done.accept(answer);
+              });
+        });
+  }
+
+  final Runnable hide = () -> notice.setVisibility(View.GONE);
+
+  void toast(String t) {
+    notice.setText(t);
+    notice.setVisibility(View.VISIBLE);
+    ui.removeCallbacks(hide);
+    ui.postDelayed(hide, 3200);
+  }
+
+  void load() {
+    busy = true;
+    pin = "";
+    int epoch = ++generation;
+    request(
+        "tv/view",
+        state,
+        data -> {
+          if (generation != epoch) return;
+          busy = false;
+          failed = data.optJSONArray("nodes") == null;
+          if (failed) {
+            toast("No se pudo abrir la pantalla. Pulsa OK para reintentar.");
+            return;
+          }
+          if (!data.optBoolean("linked") && !token.isEmpty()) clearSession();
+          view = data;
+          prefs = data.optString("prefs", "000000");
+          draw();
+        });
+  }
+
+  void draw() {
+    page.removeAllViews();
+    pictures.getQueue().clear();
+    fills.clear();
+    actions.clear();
+    highlight = null;
+    clock = null;
+    pinText = null;
+    scrolling = group(page);
+    fixed = group(page);
+    int shift = view.optInt("shift");
+    JSONArray nodes = view.optJSONArray("nodes");
+    for (int i = 0; i < nodes.length(); i++) {
+      JSONArray n = nodes.optJSONArray(i);
+      int x = n.optInt(1), y = n.optInt(2), w = n.optInt(3), h = n.optInt(4);
+      String value = n.optString(5);
+      FrameLayout target =
+          (shift == 210 && x >= 438 && y >= 200 || shift == 216 && y >= 855) ? scrolling : fixed;
+      switch (n.optString(0)) {
+        case "box":
+          View bg = box(target, x, y, w, h, value);
+          if (value.equals("25252D") || value.equals("370E1B")) {
+            bg.setTag(value);
+            fills.put(x + "_" + y, bg);
+          }
+          break;
+        case "image":
+          image(target, x, y, w, h, value);
+          break;
+        case "label":
+          TextView txt =
+              label(
+                  target,
+                  x,
+                  y,
+                  w,
+                  h,
+                  value,
+                  n.optInt(6),
+                  n.optString(7),
+                  n.optString(8),
+                  n.optString(9));
+          if (value.equals("@clock")) {
+            clock = txt;
+            clock.setText(
+                android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()));
+          }
+          if (value.equals("@pin")) {
+            pinText = txt;
+            mask();
+          }
+          break;
+      }
+    }
+    JSONArray buttons = view.optJSONArray("controls");
+    for (int i = 0; i < buttons.length(); i++) {
+      JSONObject a = buttons.optJSONObject(i);
+      actions.put(a.optString("id"), a);
+    }
+    if (!actions.containsKey(focus)) focus = view.optString("focus");
+    outline();
+  }
+
+  void outline() {
+    if (!actions.containsKey(focus)) return;
+    JSONArray b = actions.get(focus).optJSONArray("box");
+    int x = b.optInt(0), y = b.optInt(1), w = b.optInt(2), h = b.optInt(3);
+    int shift = view.optInt("shift");
+    int move =
+        focus.startsWith("post") || focus.equals("all") || focus.startsWith("rec") ? shift : 0;
+    scrolling.setTranslationY(-move);
+    if (shift == 210) scrolling.setClipBounds(new Rect(423, 191 + move, 1820, 1080 + move));
+    if (shift == 216) fixed.setClipBounds(move > 0 ? new Rect(0, 0, 1920, 623) : null);
+    if (highlight != null) highlight.setBackgroundColor(color((String) highlight.getTag()));
+    highlight = fills.get(x + "_" + y);
+    if (highlight != null && !focus.startsWith("nav")) highlight.setBackgroundColor(0xffd60836);
+    frame.setLayoutParams(params(x - 9, y - 9 - move, w + 18, h + 18));
+    if (!focus.startsWith("nav") && !focus.startsWith("tool")) last = focus;
+  }
+
+  void navigate(JSONObject next, String op) {
+    if (op.equals("home")) stack.clear();
+    if (op.equals("go")) {
+      if (stack.size() >= 24) stack.removeFirst();
+      stack.addLast(new Entry(state, focus));
+    }
+    state = next;
+    last = "";
+    focus = "";
+    load();
+  }
+
+  void back() {
+    if (linking) {
+      linking = false;
+      pair.setVisibility(View.GONE);
+      generation++;
+      load();
+      return;
+    }
+    if (busy) {
+      generation++;
+      busy = false;
+      if (view == null) finish();
+      else if (!stack.isEmpty()) back();
+      return;
+    }
+    if (overlay && stack.size() == videoDepth) {
+      restore();
+      hidePage();
+      applyPreferences();
+      player.play();
+      return;
+    }
+    if (player != null && !overlay) {
+      stopVideo();
+      return;
+    }
+    if (!stack.isEmpty()) {
+      Entry e = stack.removeLast();
+      state = e.state;
+      focus = e.focus;
+      last = "";
+      load();
+    } else if (!state.optString("page").equals("0202")) navigate(obj("page", "0202"), "home");
+    else if (actions.containsKey("nav0") && !focus.equals("nav0")) {
+      focus = "nav0";
+      outline();
+    } else finish();
+  }
+
+  void mask() {
+    if (pinText != null)
+      pinText.setText("●●●●".substring(0, pin.length()) + "––––".substring(pin.length()));
+  }
+
+  void execute(JSONObject act) {
+    String op = act.optString("op"), value = act.optString("value");
+    switch (op) {
+      case "back":
+        back();
+        break;
+      case "link":
+        link();
+        break;
+      case "logout":
+        busy = true;
+        request(
+            "devices/logout",
+            obj(),
+            r -> {
+              busy = false;
+              if (r.optInt("_status") == 200 || r.optInt("_status") == 401) expired();
+              else toast("Sin conexión. Vuelve a intentarlo.");
+            });
+        break;
+      case "pin":
+        if (value.equals("Listo")) {
+          change(act.optString("kind"), pin);
+          pin = "";
+        } else if (value.equals("Borrar")) pin = pin.substring(0, Math.max(0, pin.length() - 1));
+        else if (pin.length() < 4) pin += value;
+        mask();
+        break;
+      case "edit":
+        String q = state.optString("q");
+        if (value.equals("clear")) q = "";
+        else if (value.equals("erase")) q = q.substring(0, Math.max(0, q.length() - 1));
+        else if (q.length() < 36) q += value;
+        put(state, "q", q);
+        put(state, "offset", 0);
+        load();
+        break;
+      case "play":
+        play(act);
+        break;
+      case "change":
+        change(act.optString("kind"), value);
+        break;
+      case "cache":
+        cache.evictAll();
+        navigate(obj("page", "0818"), "replace");
+        break;
+      default:
+        JSONObject next = act.optJSONObject("state");
+        if (next == null) return;
+        if (focus.startsWith("nav")
+            && next.optString("page").equals(state.optString("page"))
+            && actions.containsKey(last)) {
+          focus = last;
+          outline();
+        } else navigate(next, op);
+    }
+  }
+
+  void change(String kind, String value) {
+    busy = true;
+    request(
+        "tv/change",
+        obj("kind", kind, "value", value, "item", state.optString("item")),
+        r -> {
+          busy = false;
+          if (r.optInt("_status") == 401) {
+            expired();
+            return;
+          }
+          if (r.optInt("_status") != 200) {
+            toast(r.optString("detail", "No se pudo guardar"));
+            return;
+          }
+          toast(r.optString("message"));
+          if (Arrays.asList("pin", "unlock", "clear", "read").contains(kind)) back();
+          else load();
+        });
+  }
+
+  void clearSession() {
+    token = "";
+    DeviceSession.clear(this);
+  }
+
+  void expired() {
+    clearSession();
+    if (player != null) release();
+    overlay = false;
+    linking = false;
+    busy = false;
+    showPage();
+    navigate(obj("page", "0202"), "home");
+    toast("Sesión cerrada");
+  }
+
+  void link() {
+    linking = true;
+    int g = ++generation;
+    pair.removeAllViews();
+    pair.setVisibility(View.VISIBLE);
+    box(pair, 0, 0, 1920, 1080, "09090BCE");
+    box(pair, 480, 120, 960, 840, "19191E");
+    box(pair, 480, 120, 960, 6, "D60836");
+    label(pair, 537, 180, 846, 72, "Vincular Android TV", 48, "FAFAFC", "Sora-Bold", "center");
+    label(
+        pair,
+        546,
+        267,
+        828,
+        105,
+        "Abre Mi cuenta en Xstream y escanea el QR. Autoriza este televisor desde tu celular.",
+        30,
+        "CBCBD3",
+        "DMSans-Medium",
+        "center");
+    label(
+        pair,
+        546,
+        835,
+        828,
+        60,
+        "Atrás para cancelar   ·   OK para renovar",
+        27,
+        "FAFAFC",
+        "DMSans-SemiBold",
+        "center");
+    request(
+        "roku-links?platform=android-tv",
+        obj(),
+        r -> {
+          if (g != generation || !linking) return;
+          if (!r.has("code")) {
+            toast("No se pudo crear el código. Vuelve a intentarlo.");
+            return;
+          }
+          String route = "roku-links/" + r.optString("code");
+          image(pair, 751, 387, 418, 418, "/api/v1/" + route + "/qr.png");
+          poll(g, route, r.optString("claim"));
+        });
+  }
+
+  void poll(int g, String route, String claim) {
+    ui.postDelayed(
+        () -> {
+          if (g != generation || !linking) return;
+          request(
+              route + "/poll",
+              obj("claim", claim),
+              r -> {
+                if (g != generation || !linking) return;
+                if (r.optString("state").equals("linked")) {
+                  token = r.optString("token");
+                  DeviceSession.save(this, token);
+                  linking = false;
+                  pair.setVisibility(View.GONE);
+                  load();
+                  toast("Android TV vinculado");
+                } else if (r.optInt("_status") == 410 || r.optInt("_status") == 403) {
+                  pair.removeAllViews();
+                  linking = false;
+                  toast("El código venció. Pulsa OK para generar otro.");
+                } else poll(g, route, claim);
+              });
+        },
+        4000);
+  }
+
+  void applyPreferences() {
+    if (player == null || prefs.length() != 6) return;
+    String[] languages = {"es", "en", "pt"};
+    player.setTrackSelectionParameters(
+        player
+            .getTrackSelectionParameters()
+            .buildUpon()
+            .setPreferredAudioLanguage(languages[prefs.charAt(0) - '0'])
+            .setPreferredTextLanguage(languages[prefs.charAt(2) - '0'])
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, prefs.charAt(1) == '1')
+            .build());
+    if (video.getSubtitleView() != null) {
+      video
+          .getSubtitleView()
+          .setFractionalTextSize(new float[] {.045f, .054f, .036f}[prefs.charAt(3) - '0']);
+      video
+          .getSubtitleView()
+          .setStyle(
+              new androidx.media3.ui.CaptionStyleCompat(
+                  prefs.charAt(4) == '1' ? 0xffffca62 : Color.WHITE,
+                  prefs.charAt(4) == '2' ? Color.BLACK : Color.TRANSPARENT,
+                  Color.TRANSPARENT,
+                  androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                  Color.BLACK,
+                  null));
+    }
+  }
+
+  void hidePage() {
+    page.setVisibility(View.INVISIBLE);
+    frame.setVisibility(View.INVISIBLE);
+    canvas.setBackgroundColor(Color.TRANSPARENT);
+    video.requestFocus();
+  }
+
+  void showPage() {
+    page.setVisibility(View.VISIBLE);
+    frame.setVisibility(View.VISIBLE);
+    canvas.setBackgroundColor(0xff09090b);
+  }
+
+  void play(JSONObject action) {
+    if (token.isEmpty()) {
+      link();
+      return;
+    }
+    if (player != null) {
+      report();
+      restore();
+      release();
+    }
+    int epoch = ++generation;
+    busy = true;
+    toast("Preparando vídeo HD…");
+    request(
+        "playback/" + action.optString("item"),
+        obj("episode", action.optInt("episode", 1), "quality", "720"),
+        r -> {
+          if (generation != epoch) return;
+          busy = false;
+          if (r.optInt("_status") == 401 || r.optInt("_status") == 403) {
+            clearSession();
+            link();
+            return;
+          }
+          String path = r.optString("hlsH264");
+          if (!path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8")) {
+            toast("No se pudo iniciar el vídeo.");
+            return;
+          }
+          playing = action;
+          DefaultHttpDataSource.Factory http =
+              new DefaultHttpDataSource.Factory()
+                  .setDefaultRequestProperties(
+                      Collections.singletonMap("Authorization", "Bearer " + token));
+          player =
+              new ExoPlayer.Builder(this)
+                  .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
+                  .build();
+          player.addListener(
+              new Player.Listener() {
+                public void onPlayerError(PlaybackException e) {
+                  stopVideo();
+                  toast("Error de reproducción. Intenta de nuevo.");
+                }
+
+                public void onPlaybackStateChanged(int s) {
+                  if (s == Player.STATE_ENDED) stopVideo();
+                }
+              });
+          video.setPlayer(player);
+          video.setVisibility(View.VISIBLE);
+          hidePage();
+          applyPreferences();
+          player.setMediaItem(MediaItem.fromUri(HOST + path), action.optLong("start", 0) * 1000L);
+          player.prepare();
+          player.play();
+        });
+  }
+
+  void report() {
+    if (player == null || playing == null || player.getDuration() <= 0 || token.isEmpty()) return;
+    request(
+        "tv/change",
+        obj(
+            "kind",
+            "progress",
+            "item",
+            playing.optString("item"),
+            "episode",
+            playing.optInt("episode", 1),
+            "position",
+            player.getCurrentPosition() / 1000,
+            "duration",
+            player.getDuration() / 1000),
+        r -> {});
+  }
+
+  void restore() {
+    if (!overlay) return;
+    overlay = false;
+    while (stack.size() > videoDepth) stack.removeLast();
+    state = beforeVideo.state;
+    focus = beforeVideo.focus;
+  }
+
+  void release() {
+    video.setPlayer(null);
+    video.setVisibility(View.GONE);
+    if (player != null) player.release();
+    player = null;
+    playing = null;
+  }
+
+  void stopVideo() {
+    report();
+    restore();
+    release();
+    showPage();
+    if ("0901".equals(state.optString("page"))) back();
+    else load();
+  }
+
+  @Override
+  public boolean dispatchKeyEvent(KeyEvent event) {
+    int code = event.getKeyCode();
+    boolean ok = code == 23 || code == 66 || code == 160;
+    if (event.getAction() == KeyEvent.ACTION_UP) {
+      if (player != null && !overlay) return super.dispatchKeyEvent(event);
+      return true;
+    }
+    if (event.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event);
+    if (event.getRepeatCount() > 0 && (ok || code == 4 || code == 82)) return true;
+    if (code == 4) {
+      back();
+      return true;
+    }
+    if (linking) {
+      if (ok) link();
+      return true;
+    }
+    if (busy) return true;
+    if (player != null && !overlay) {
+      if (code == 82 || code == 20) {
+        player.pause();
+        beforeVideo = new Entry(state, focus);
+        videoDepth = stack.size();
+        overlay = true;
+        page.setVisibility(View.VISIBLE);
+        frame.setVisibility(View.VISIBLE);
+        navigate(
+            obj(
+                "page",
+                "0408",
+                "item",
+                playing.optString("item"),
+                "episode",
+                playing.optInt("episode"),
+                "offset",
+                (playing.optInt("episode") - 1) / 9 * 9),
+            "replace");
+        return true;
+      }
+      return super.dispatchKeyEvent(event);
+    }
+    if (failed && ok) {
+      load();
+      return true;
+    }
+    if (code == 82) {
+      navigate(obj("page", "0801"), "go");
+      return true;
+    }
+    JSONObject control = actions.get(focus);
+    if (control == null) return true;
+    JSONObject act = control.optJSONObject("action");
+    if (ok) {
+      execute(act);
+      return true;
+    }
+    if (code == 85 || code == 126) {
+      JSONObject dest = act.optJSONObject("state");
+      if (dest != null
+          && dest.has("item")
+          && (dest.optString("page").equals("0401") || dest.optString("page").equals("0502")))
+        play(obj("item", dest.optString("item"), "episode", 1));
+      else if (act.optString("op").equals("play")) play(act);
+      return true;
+    }
+    String dir =
+        code == 19 ? "up" : code == 20 ? "down" : code == 21 ? "left" : code == 22 ? "right" : "";
+    if (dir.isEmpty()) return super.dispatchKeyEvent(event);
+    String next = control.optJSONObject("edges").optString(dir);
+    if ("@ok".equals(next)) execute(act);
+    else {
+      if ("@last".equals(next)) next = actions.containsKey(last) ? last : view.optString("focus");
+      if (actions.containsKey(next)) focus = next;
+      outline();
+    }
+    return true;
+  }
+
+  @Override
+  protected void onStart() {
+    super.onStart();
+    ui.post(pulse);
+  }
+
+  @Override
+  protected void onStop() {
+    ui.removeCallbacks(pulse);
+    if (player != null) {
+      report();
+      player.pause();
+    }
+    super.onStop();
+  }
+
+  @Override
+  protected void onDestroy() {
+    generation++;
+    ui.removeCallbacksAndMessages(null);
+    release();
+    io.shutdownNow();
+    pictures.shutdownNow();
+    super.onDestroy();
+  }
+}

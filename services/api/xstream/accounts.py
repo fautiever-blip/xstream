@@ -4,7 +4,7 @@ import os
 import re
 import secrets
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 
 import qrcode
 from fastapi import APIRouter, HTTPException, Request
@@ -62,6 +62,8 @@ def setup_accounts(store):
     password = os.getenv("XSTREAM_BOOTSTRAP_PASSWORD", "")
     with store.db() as conn:
         conn.executescript(SCHEMA)
+        if "platform" not in {c[1] for c in conn.execute("PRAGMA table_info(roku_links)")}:
+            conn.execute("ALTER TABLE roku_links ADD COLUMN platform TEXT DEFAULT 'roku' NOT NULL")
         if re.fullmatch(r"[a-zA-Z0-9_.-]{3,32}", user) and len(password) >= 8:
             conn.execute("BEGIN IMMEDIATE")
             if not conn.execute("SELECT 1 FROM account_logins WHERE username=?", (user,)).fetchone():
@@ -70,10 +72,20 @@ def setup_accounts(store):
                 conn.execute("INSERT INTO subscriptions(user_id,plan) VALUES(?,?)", (uid, "Casa"))
 
 
+def client_ip(request):
+    cf = request.headers.get("cf-connecting-ip", "")
+    if cf:
+        return cf
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def limit(request, group, maximum):
     now = int(time.time())
     window = now // 300
-    key = group + ":" + (request.client.host if request.client else "unknown")
+    key = group + ":" + client_ip(request)
     # Separate requests from the same credential target as well as from one source.
     store = request.app.state.store
     with store.db() as conn:
@@ -194,14 +206,14 @@ def login(data: Login, request: Request):
 
 
 @router.post("/roku-links")
-def create_link(request: Request):
+def create_link(request: Request, platform: Literal["android-tv", "roku"] = "roku"):
     limit(request, "roku-link", 16)
     now = int(time.time())
     code = secrets.token_urlsafe(18)
     claim = secrets.token_urlsafe(36)
     with request.app.state.store.db() as conn:
         conn.execute("DELETE FROM roku_links WHERE expires<?", (now,))
-        conn.execute("INSERT INTO roku_links(code,poll_hash,expires) VALUES(?,?,?)", (code, digest(claim), now + 300))
+        conn.execute("INSERT INTO roku_links(code,poll_hash,expires,platform) VALUES(?,?,?,?)", (code, digest(claim), now + 300, platform))
     return no_store({"code": code, "claim": claim, "expiresIn": 300}, 201)
 
 
@@ -243,17 +255,87 @@ def poll(code: str, data: PairPoll, request: Request):
     with request.app.state.store.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT user_id FROM roku_links WHERE code=? AND poll_hash=? AND expires>?",
+            "SELECT user_id,platform FROM roku_links WHERE code=? AND poll_hash=? AND expires>?",
             (code, digest(data.claim), now),
         ).fetchone()
         if row is None:
             raise HTTPException(410, "El QR venció o ya fue utilizado")
         if row["user_id"] is None:
             return no_store({"state": "waiting"})
+        eligible = conn.execute("""SELECT u.id FROM users u JOIN subscriptions s ON s.user_id=u.id
+             WHERE u.id=? AND u.enabled=1 AND s.enabled=1 AND
+             (s.expires_on IS NULL OR s.expires_on>=date('now'))""", (row["user_id"],)).fetchone()
+        if not eligible:
+            raise HTTPException(403, "La suscripción ya no está activa")
+        platform = row["platform"]
+        label = "Android TV" if platform == "android-tv" else "Roku"
         token = secrets.token_urlsafe(32)
         conn.execute(
-            "INSERT INTO devices(user_id,name,platform,token_hash) VALUES(?,?,'roku',?)",
-            (row["user_id"], "Roku vinculado por QR", digest(token)),
+            "INSERT INTO devices(user_id,name,platform,token_hash) VALUES(?,?,?,?)",
+            (row["user_id"], label + " vinculado por QR", platform, digest(token)),
         )
         conn.execute("DELETE FROM roku_links WHERE code=?", (code,))
+    request.app.state.store.notify(row["user_id"], "Bienvenido a Xstream", "Dispositivo vinculado correctamente", "welcome")
     return no_store({"state": "linked", "token": token})
+
+
+def signed_in(request):
+    account = account_context(request)
+    if not account:
+        raise HTTPException(401, "Inicia sesión en Xstream")
+    return account
+
+
+@router.get("/roku-links/{code}")
+def link_info(code: str, request: Request):
+    limit(request, "link-info", 60)
+    with request.app.state.store.db() as conn:
+        row = conn.execute("""SELECT platform,expires FROM roku_links
+            WHERE code=? AND expires>? AND user_id IS NULL""", (code, int(time.time()))).fetchone()
+    if not row:
+        raise HTTPException(410, "El QR venció o ya fue utilizado. Solicita otro en la TV.")
+    return no_store(dict(row))
+
+
+@router.get("/accounts/devices")
+def devices(request: Request):
+    uid = signed_in(request)["user_id"]
+    with request.app.state.store.db() as conn:
+        items = [dict(r) for r in conn.execute(
+            "SELECT id,name,platform,last_seen FROM devices WHERE user_id=? AND enabled=1 ORDER BY id DESC", (uid,))]
+    return no_store({"items": items})
+
+
+@router.post("/accounts/devices/{device_id}/revoke")
+def revoke(device_id: int, request: Request):
+    uid = signed_in(request)["user_id"]
+    with request.app.state.store.db() as conn:
+        if not conn.execute("UPDATE devices SET enabled=0 WHERE id=? AND user_id=?", (device_id, uid)).rowcount:
+            raise HTTPException(404, "Dispositivo no encontrado")
+    return no_store({"state": "revoked"})
+
+
+@router.post("/devices/logout")
+def forget_tv(request: Request):
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        raise HTTPException(401, "Vuelve a vincular el dispositivo")
+    with request.app.state.store.db() as conn:
+        conn.execute("UPDATE devices SET enabled=0 WHERE token_hash=?", (digest(auth[7:]),))
+    return no_store({"state": "revoked"})
+
+
+class Feedback(BaseModel):
+    message: Annotated[str, Field(min_length=1,max_length=400)]
+
+
+@router.post("/accounts/feedback")
+def feedback(data: Feedback, request: Request):
+    account=signed_in(request)
+    limit(request,"feedback",6)
+    if not data.message.strip():
+        raise HTTPException(422,"Escribe un mensaje.")
+    with request.app.state.store.db() as conn:
+        conn.execute("INSERT INTO tv_feedback(user_id,message,created) VALUES(?,?,?)",
+                     (account["user_id"],data.message.strip(),int(time.time())))
+    return no_store({"state":"received"})

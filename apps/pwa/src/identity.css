@@ -1,0 +1,225 @@
+.identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 480px);
+  gap: clamp(36px, 8vw, 136px);
+  max-width: 1260px;
+  margin: 0 auto;
+  padding-top: calc(var(--bar) + clamp(36px, 7vh, 110px));
+  padding-bottom: 80px;
+  align-items: start;
+}
+.idIntro {
+  align-self: center;
+  max-width: 560px;
+}
+.idIntro h1 {
+  font: 700 clamp(38px, 4.6vw, 74px)/1.1 var(--title);
+  letter-spacing: -0.055em;
+  margin: 24px 0 18px;
+  text-wrap: balance;
+}
+.idIntro p {
+  font-size: clamp(17px, 1.5vw, 22px);
+  color: var(--muted);
+  max-width: 410px;
+}
+.idDevices,
+.idUser,
+.idRow,
+.idLinks {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.idDevices {
+  margin-top: 36px;
+  color: var(--red);
+}
+.idDevices b {
+  height: 1px;
+  width: 80px;
+  background: var(--line);
+}
+.idPanel {
+  display: grid;
+  gap: 22px;
+  background: var(--panel);
+  padding: clamp(24px, 3.2vw, 44px);
+  border-radius: 12px;
+  border-top: 4px solid var(--action);
+  min-width: 0;
+}
+.idPanel h2,
+.idPanel h3 {
+  font: 650 26px/1.22 var(--title);
+  letter-spacing: -0.035em;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.idPanel h3 {
+  font-size: 18px;
+}
+.idPanel form,
+.idPanel label {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.idPanel label {
+  gap: 8px;
+  color: var(--fg);
+  font-weight: 600;
+}
+.idPanel input,
+.idPanel textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 14px 15px;
+  background: #0e0e11;
+  border: 1px solid #39393f;
+  border-radius: 6px;
+  color: white;
+  font:
+    500 16px/1.4 'DM Sans Variable',
+    sans-serif;
+}
+.idPanel textarea {
+  min-height: 140px;
+}
+.idPanel :is(input, textarea, button, a):focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 3px;
+}
+.idPanel .primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: white;
+  background: var(--action);
+  width: 100%;
+  min-height: 50px;
+  font-size: 16px;
+  border-radius: 7px;
+}
+.idPanel > svg,
+.idPanel .idRow > svg {
+  color: var(--red);
+}
+.idPanel .idSwitch {
+  color: var(--fg);
+  font-weight: 650;
+}
+.idPanel button:disabled {
+  opacity: 0.58;
+}
+.idPanel small,
+.idPanel p {
+  display: block;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--muted);
+  margin: 0;
+}
+.idPanel .idNotice {
+  padding: 14px 16px;
+  background: #370e1b;
+  color: white;
+  border-left: 3px solid var(--red);
+}
+.idPanel .secret {
+  position: relative;
+}
+.idPanel .secret input {
+  padding-right: 52px;
+}
+.idPanel .secret button {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 51px;
+  display: grid;
+  place-items: center;
+}
+.idUser .avatar {
+  width: 56px;
+  height: 56px;
+  flex: none;
+}
+.idUser small {
+  color: var(--ok);
+}
+.idRow {
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 16px;
+  flex-wrap: wrap;
+}
+.idRow div {
+  flex: 1;
+}
+.idRow small {
+  font-size: 13px;
+}
+.idRow button {
+  color: var(--bad);
+  font-weight: 600;
+}
+.idLinks {
+  flex-wrap: wrap;
+  gap: 15px 20px;
+  font-weight: 600;
+}
+.idLinks button:last-child {
+  color: var(--bad);
+}
+.lens {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--bg);
+  border-radius: 8px;
+}
+.lens video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  position: absolute;
+}
+.lens i {
+  position: absolute;
+  inset: 12%;
+  border: 3px solid white;
+  border-radius: 9px;
+  box-shadow: 0 0 0 90px #09090b80;
+}
+@media (max-width: 760px) {
+  .identity {
+    grid-template-columns: 1fr;
+    gap: 22px;
+    max-width: 540px;
+    padding-top: calc(var(--bar) + 28px);
+  }
+  .idDevices,
+  .idIntro img {
+    display: none;
+  }
+  .idIntro h1 {
+    font-size: 34px;
+    margin: 0 0 10px;
+  }
+  .idIntro p {
+    font-size: 16px;
+  }
+  .idPanel {
+    padding: 24px 20px;
+    gap: 18px;
+  }
+  .idPanel h2 {
+    font-size: 23px;
+  }
+  .idPanel button {
+    min-height: 38px;
+  }
+}

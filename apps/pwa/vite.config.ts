@@ -4,9 +4,10 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 const backend = process.env.XSTREAM_PROXY || 'http://127.0.0.1:8081'
 const legacyProxy = Object.fromEntries(
-  ['/api/', '/hls/', '/seg/', '/hls_h264/', '/seg_h264/'].map((k) => [k, { target: backend, changeOrigin: true }]),
+  ['/api/vod','/api/catalog/','/api/health'].map((k) => [k, { target: backend, changeOrigin: true }]),
 )
 const proxy = {
+  '/hls_h264/': { target: process.env.XSTREAM_V1_PROXY || 'http://127.0.0.1:8090', changeOrigin: true },
   '/api/v1/': { target: process.env.XSTREAM_V1_PROXY || 'http://127.0.0.1:8090', changeOrigin: true },
   ...legacyProxy,
 }

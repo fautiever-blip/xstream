@@ -23,6 +23,9 @@ from .catalog import Catalog
 from .config import CATALOG_DB
 from .store import Store
 from .protected_media import issue_grant, router as media_router, setup_media
+from .client_api import router as client_router
+from . import library
+from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
 auth = HTTPBearer(auto_error=False)
@@ -75,6 +78,9 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
         setup_accounts(app.state.store)
         setup_media(app.state.store)
+        with app.state.store.db() as conn:
+            conn.executescript(TV_SCHEMA)
+        library.setup_library(app.state.store)
         app.state.catalog = Catalog(db) if Path(db).is_file() else None
 
         @lru_cache(maxsize=128)
@@ -95,6 +101,22 @@ def create_app(db=CATALOG_DB, state_db=None):
 
     app.include_router(accounts_router)
     app.include_router(media_router)
+    app.include_router(client_router)
+    app.include_router(tv_router)
+    app.include_router(library.router)
+
+    @app.middleware("http")
+    async def private_data(request, call_next):
+        path = request.url.path
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            allowed = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
+            if origin and origin != allowed and origin not in browser_origins:
+                return JSONResponse({"detail": "Origen no autorizado"}, status_code=403)
+        response = await call_next(request)
+        if path.startswith(("/api/v1/", "/hls_h264/")) and not path.startswith("/api/v1/catalog"):
+            response.headers["Cache-Control"] = "private, no-store"
+        return response
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     browser_origins = [value.strip() for value in os.getenv("XSTREAM_BROWSER_ORIGINS", "").split(",") if value.strip()]
     if browser_origins:
@@ -174,6 +196,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         limit: Annotated[int, Query(ge=1, le=120)] = 24,
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ):
+        auth_limit(request, "catalog", 300)
         flags = overrides(request)
         hidden = frozenset(k for k, v in flags.items() if v["hidden"])
         kind = "teleplay" if type == "series" else type
@@ -212,11 +235,16 @@ def create_app(db=CATALOG_DB, state_db=None):
         limit: Annotated[int, Query(ge=1, le=120)] = 36,
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ):
-        return await legacy(request, "/api/live", params={"q": q, "limit": limit, "offset": offset})
+        data = await legacy(request, "/api/live", params={"q": q, "limit": limit, "offset": offset})
+        fields = ("name", "channelCode", "tags", "posterList", "restricted", "quality")
+        return {"total": data.get("total", 0), "items": [
+            {k: c[k] for k in fields if k in c} for c in data.get("items", [])
+        ]}
 
     @app.post("/api/v1/playback/{key}")
     async def playback(key: str, data: Playback, request: Request, credentials: Credentials):
         content_id(key)
+        auth_limit(request, "playback", 60)
         if credentials:
             account = device(request, credentials)
             web_session = None

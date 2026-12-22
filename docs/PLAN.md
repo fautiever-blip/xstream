@@ -1,3 +1,5 @@
+> Documento histórico. Para las cuentas, los clientes y la instalación actual consulta [Xstream 0.4](../docs/TV-04.md).
+
 # Plan técnico de Xstream
 
 ## 1. Cerrar la integración del dominio

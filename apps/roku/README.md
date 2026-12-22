@@ -1,12 +1,18 @@
-# Xstream para Roku
+# Xstream 0.4.5 para Roku
 
-La versión 0.2 usa el diseño adjunto de Xstream. Empieza en Inicio y ofrece Películas, Series, Animados, Infantil, Mi lista y Ajustes. El catálogo usa `https://ogcorps.com/api/v1/catalog` y carga páginas de 13 títulos. La ficha usa los artes del catálogo y controla HLS H.264 de 720p con el reproductor nativo.
+La aplicación usa SceneGraph y BrightScript. La escena dibuja los controles a 1920 × 1080. Roku escala ese plano a HD. Las fuentes y los iconos se empaquetan con la aplicación. La configuración de servidor es `https://ogcorps.com`.
 
-## Instalar y probar
+## Compilar
 
-1. Abre el instalador del Roku en modo desarrollador e inicia sesión como `rokudev`.
-2. Carga el ZIP con el manifiesto y las carpetas de SceneGraph en la raíz. [Instalador de Roku](https://developer.roku.com/dev/docs/developer-setup).
-3. En Xstream pulsa ✱ o abre Ajustes. Escanea el QR con la cámara del iPhone, entra a la PWA y acepta la vinculación. Prueba una película y un episodio.
-4. En el catálogo usa las flechas para mover el foco, OK para abrir la ficha y avance/retroceso rápido para recorrer páginas. Durante el vídeo, usa los controles nativos y pulsa Atrás para volver.
+En la raíz del repositorio ejecuta `npm ci`. Desde `apps/roku`, ejecuta `npx --no-install bsc`. El archivo de salida queda un nivel por encima de la raíz del repositorio, con el nombre `Xstream-Roku-0.4.zip`. Verifica que contiene `manifest`, `fonts`, `images`, `source` y `components`. Usa el [instalador de desarrollo de Roku](https://developer.roku.com/dev/docs/developer-setup) para cargarlo.
 
-El Roku pregunta al dominio principal por el origen seguro para autenticación. Mientras Cloudflare llegue al VPS por HTTP en el dominio principal, se usa HTTPS en 8443 para el QR y las solicitudes con clave. El catálogo y las listas y segmentos HLS siguen en el dominio principal.
+## Utilizar el mando
+
+- Desde la primera tarjeta, ← entra en el menú y ↑ en la cabecera. La selección de sección persiste en vino y el marco blanco identifica el destino de OK. ✱ abre Mi cuenta.
+- Abre **Mi cuenta → Vincular TV**. Escanea la imagen desde la PWA o la cámara del celular y confirma el nombre del dispositivo en el dominio de Xstream. El código caduca en cinco minutos. Atrás cancela.
+- OK entra en la ficha. Play desde la portada solicita el vídeo directamente. El acceso depende de una cuenta activa con suscripción y un dispositivo vinculado.
+- En vídeo, Play alterna pausa, avance y retroceso saltan diez segundos. ↑ enfoca la barra, ↓ oculta los controles y ✱ abre las opciones. Atrás sale del vídeo.
+- Los capítulos proceden del recuento del catálogo y se agrupan de nueve en nueve. Las fichas sin correspondencia de temporada conservan la numeración del proveedor.
+- Cerrar sesión revoca la clave del televisor. Desde la PWA se puede desconectar cualquier televisor de la misma cuenta.
+
+El servidor entrega vídeo H.264 de 720p. Las preferencias de idioma dependen de las pistas presentes. La guía de televisión solo dispone de metadatos mientras el origen carezca de señales autorizadas. No hay compras ni canje de cupones.

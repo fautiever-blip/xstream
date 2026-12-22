@@ -1,1 +1,1 @@
-{"name":"xstream-monorepo","private":true,"workspaces":["apps/pwa"],"scripts":{"build":"npm run build --workspace xstream","test":"npm run test --workspace xstream -- --brand-only"}}
+{"name":"xstream-monorepo","private":true,"workspaces":["apps/pwa"],"scripts":{"build":"npm run build --workspace xstream","test":"npm run test --workspace xstream -- --brand-only"},"devDependencies":{"brighterscript":"^0.73.10"}}

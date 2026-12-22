@@ -18,3 +18,10 @@ services/api/tests/test_contract.py
 services/api/tests/conftest.py
 apps/pwa/public/art/
 *.zip
+.gradle/
+build/
+local.properties
+*.apk
+*.jks
+*.keystore
+out/

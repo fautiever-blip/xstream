@@ -1,63 +1,35 @@
 sub init()
     m.origin = "https://ogcorps.com"
     m.authOrigin = m.origin
-    args = CreateObject("roAppInfo")
-    configured = args.GetValue("xstream_auth_origin")
-    if configured <> "" then m.authOrigin = configured
+    m.page = m.top.FindNode("page")
     m.video = m.top.FindNode("video")
-    m.catalogView = m.top.FindNode("catalogView")
-    m.catalogContent = m.top.FindNode("catalogContent")
-    m.catalogFocus = m.top.FindNode("catalogFocus")
-    m.generation = 0
-    m.detailView = m.top.FindNode("detailView")
+    m.outline = m.top.FindNode("outline")
+    m.transport = m.top.findNode("transport")
+    m.tick = m.top.findNode("tick")
+    m.tick.observeField("fire","tickPlayer")
     m.modal = m.top.FindNode("modalView")
-    m.menu = [
-        { label: "Inicio", icon: "house", kind: "movie", genre: "" }
-        { label: "Películas", icon: "film-slate", kind: "movie", genre: "" }
-        { label: "Series", icon: "film-strip", kind: "teleplay", genre: "" }
-        { label: "Animados", icon: "lightning", kind: "all", genre: "Animation" }
-        { label: "Infantil", icon: "baby", kind: "all", genre: "Family" }
-        { label: "Mi lista", icon: "bookmark", kind: "all", genre: "" }
-        { label: "Ajustes", icon: "gear", kind: "", genre: "" }
-    ]
-    m.section = 0
-    m.menuFocus = 0
-    m.zone = "cards"
-    m.screen = "catalog"
-    m.offset = 0
-    m.pageSize = 13
-    m.total = 0
-    m.q = ""
-    m.items = []
-    m.catalogStatus = ""
-    m.cardIndex = 0
-    m.reqs = {}
-    m.registry = CreateObject("roRegistrySection", "xstream")
-    m.key = m.registry.Read("deviceKey")
-    m.saved = ParseJson(m.registry.Read("saved"))
-    if m.saved = invalid then m.saved = {}
-    m.clock = CreateObject("roTimespan")
-    m.started = false
-    m.video.ObserveField("state", "videoChanged")
-    timer = m.top.FindNode("heartbeat")
-    timer.ObserveField("fire", "heartbeat")
-    timer.control = "start"
+    m.notice = m.top.FindNode("notice")
+    m.hide = m.top.FindNode("hide")
+    m.hide.observeField("fire","hideNotice")
     m.pollTimer = m.top.FindNode("linkTimer")
-    m.pollTimer.ObserveField("fire", "pollLink")
-    m.top.SetFocus(true)
-    renderCatalog()
-    loadPage()
-    callApi("runtime", "/api/v1/runtime", "configuredRuntime")
-    heartbeat()
-end sub
-
-sub configuredRuntime(event)
-    m.reqs.runtime = invalid
-    r = event.GetData()
-    if r.status <> 200 or r.data = invalid then return
-    value = text(r.data.authOrigin)
-    if value = m.origin or value = m.origin + ":8443" then m.authOrigin = value
-    heartbeat()
+    m.pollTimer.observeField("fire","pollLink")
+    pulse = m.top.FindNode("pulse")
+    pulse.observeField("fire","heartbeat")
+    pulse.control = "start"
+    m.registry = CreateObject("roRegistrySection","xstream")
+    m.key = m.registry.read("deviceKey")
+    m.reqs = {}
+    m.stack = []
+    m.state = {page:"0202"}
+    m.focus = ""
+    m.last = ""
+    m.pin = ""
+    m.videoMode = false
+    m.overlay = false
+    m.video.observeField("state","videoChanged")
+    m.top.setFocus(true)
+    image(m.page,"pkg:/images/logo.png",720,457,480,122,"scaleToFit")
+    loadView()
 end sub
 
 function shape(parent, x, y, w, h, color) as Object
@@ -109,108 +81,11 @@ function printable(value) as String
     return value.ToStr()
 end function
 
-function artwork(item, wide) as String
-    if Type(item.posterList) <> "roArray" then return ""
-    choices = ["icon", "poster", "stage"]
-    if wide then choices = ["poster", "stage", "icon"]
-    for each kind in choices
-        for each entry in item.posterList
-            url = text(entry.fileUrl)
-            if entry.fileType = kind and Left(url, 8) = "https://" then return url
-        end for
-    end for
-    return ""
-end function
-
 sub frame(parent, x, y, w, h)
     shape(parent, x - 8, y - 8, w + 16, 5, "0xFAFAFCFF")
     shape(parent, x - 8, y + h + 3, w + 16, 5, "0xFAFAFCFF")
     shape(parent, x - 8, y - 3, 5, h + 6, "0xFAFAFCFF")
     shape(parent, x + w + 3, y - 3, 5, h + 6, "0xFAFAFCFF")
-end sub
-
-sub paintCard(parent, item, index, x, y, w, h, wide)
-    shape(parent, x, y, w, h, "0x19191EFF")
-    image(parent, artwork(item, wide), x, y, w, h)
-    if wide
-        shape(parent, x, y + h - 74, w, 74, "0x09090BC9")
-        label(parent, text(item.name), x + 22, y + h - 70, w - 42, 42, 30, "Sora-Bold")
-        score = printable(item.score)
-        if score <> "" then label(parent, "★ " + score, x + 22, y + h - 32, w - 42, 29, 20, "DMSans-Bold", "0xFFCA62FF")
-    else
-        label(parent, text(item.name), x, y + h + 6, w, 39, 22)
-    end if
-end sub
-
-sub renderCatalog()
-    rowShift = 0
-    if m.cardIndex >= 6 and m.zone = "cards" then rowShift = 210
-    key = [m.section, m.offset, m.q, m.items.Count(), rowShift, m.catalogStatus, m.generation]
-    signature = FormatJson(key)
-    redrawCatalogFocus(rowShift)
-    if signature = m.catalogSignature then return
-    m.catalogSignature = signature
-    clear(m.catalogContent)
-    p = m.catalogContent
-    image(p, "pkg:/images/logo.png", 132, 91, 240, 61, "scaleToFit")
-    image(p, "pkg:/images/magnifying-glass.png", 1095, 100, 42, 42, "scaleToFit")
-    searchTitle = "Buscar"
-    if m.q <> "" then searchTitle = m.q
-    label(p, searchTitle, 1150, 103, 315, 52, 29, "DMSans-Bold")
-    image(p, "pkg:/images/avatar.png", 1660, 91, 60, 60, "scaleToFit")
-    for i = 0 to m.menu.Count() - 1
-        section = m.menu[i]
-        y = 207 + i * 84
-        if i = m.menu.Count() - 1 then y = 891
-        if i = m.section
-            shape(p, 105, y, 285, 72, "0x370E1BFF")
-            shape(p, 105, y, 6, 72, "0xD60836FF")
-        end if
-        image(p, "pkg:/images/" + section.icon + ".png", 133, y + 13, 45, 45, "scaleToFit")
-        label(p, section.label, 198, y + 11, 185, 50, 30)
-    end for
-    shape(p, 135, 854, 224, 2, "0x2A2A31FF")
-    if m.items.Count() = 0
-        label(p, m.catalogStatus, 438, 205, 1200, 86, 32, "Sora-SemiBold")
-        return
-    end if
-    for i = 0 to m.items.Count() - 1
-        if i < 2
-            x = 438 + 696 * i : y = 204 - rowShift
-            if y >= 0 then paintCard(p, m.items[i], i, x, y, 672, 378, true)
-        else if i < 6
-            x = 438 + 348 * (i - 2) : y = 606 - rowShift
-            paintCard(p, m.items[i], i, x, y, 324, 183, true)
-        else
-            x = 438 + 198 * (i - 6) : y = 882 - rowShift
-            paintCard(p, m.items[i], i, x, y, 180, 255, false)
-        end if
-    end for
-    shape(p, 438, 826 - rowShift, 6, 35, "0xD60836FF")
-    label(p, "Explora " + LCase(m.menu[m.section].label), 466, 816 - rowShift, 700, 55, 36, "Sora-SemiBold")
-    pg = StrI(Int(m.offset / m.pageSize) + 1).Trim()
-    label(p, "Página " + pg + "  ·  Avance/Pausa rápida", 1300, 817 - rowShift, 530, 50, 24, "DMSans-Medium", "0xCBCBD3FF")
-    if m.catalogStatus <> "" then label(p, m.catalogStatus, 438, 153, 1270, 45, 24, "DMSans-Medium", "0xFFCA62FF")
-end sub
-
-sub redrawCatalogFocus(rowShift)
-    clear(m.catalogFocus)
-    if m.zone = "header"
-        frame(m.catalogFocus, 1086, 95, 460, 57)
-    else if m.zone = "menu"
-        y = 207 + m.menuFocus * 84
-        if m.menuFocus = m.menu.Count() - 1 then y = 891
-        frame(m.catalogFocus, 105, y, 285, 72)
-    else if m.cardIndex < m.items.Count()
-        i = m.cardIndex
-        if i < 2
-            frame(m.catalogFocus, 438 + 696 * i, 204 - rowShift, 672, 378)
-        else if i < 6
-            frame(m.catalogFocus, 438 + 348 * (i - 2), 606 - rowShift, 324, 183)
-        else
-            frame(m.catalogFocus, 438 + 198 * (i - 6), 882 - rowShift, 180, 255)
-        end if
-    end if
 end sub
 
 sub callApi(id, path, callback, data = invalid, key = "", auth = false, query = "")
@@ -225,114 +100,6 @@ sub callApi(id, path, callback, data = invalid, key = "", auth = false, query = 
     task.ObserveField("result", callback)
     m.reqs[id] = task
     task.control = "run"
-end sub
-
-sub loadPage()
-    if m.reqs.catalog <> invalid then return
-    m.generation = m.generation + 1
-    m.items = []
-    m.catalogStatus = "Cargando catálogo…"
-    renderCatalog()
-    section = m.menu[m.section]
-    if section.icon = "gear"
-        m.catalogStatus = "Pulsa OK o ✱ para vincular con el iPhone."
-        renderCatalog()
-        return
-    end if
-    if section.icon = "bookmark"
-        for each id in m.saved
-            if m.items.Count() < 13 then m.items.Push(m.saved[id])
-        end for
-        m.total = m.items.Count()
-        m.catalogStatus = ""
-        if m.items.Count() = 0 then m.catalogStatus = "Todavía no tienes favoritos."
-        renderCatalog()
-        return
-    end if
-    ' La búsqueda consulta todo el catálogo (películas, series y animados), no
-    ' solo la sección activa, para que encontrar por reparto o dirección sea útil.
-    kind = section.kind
-    if m.q <> "" then kind = "all"
-    path = "/api/v1/catalog?type=" + kind + "&limit=13&offset=" + m.offset.ToStr() + "&sort=recent"
-    if section.genre <> "" and m.q = "" then path = path + "&genre=" + section.genre
-    if m.q <> "" then path = path + "&q="
-    callApi("catalog", path, "catalogLoaded", invalid, "", false, m.q)
-end sub
-
-sub catalogLoaded(event)
-    m.reqs.catalog = invalid
-    response = event.GetData()
-    if response.status <> 200 or response.data = invalid
-        m.catalogStatus = "No se pudo cargar. Pulsa OK para reintentar."
-    else
-        m.items = response.data.items
-        m.total = response.data.total
-        m.catalogStatus = ""
-        if m.items.Count() = 0 then m.catalogStatus = "No encontramos títulos."
-    end if
-    m.cardIndex = 0
-    renderCatalog()
-end sub
-
-sub showDetail(item)
-    m.item = item
-    m.screen = "detail"
-    m.actionIndex = 0
-    m.suggestionIndex = -1
-    m.episode = 1
-    m.episodeCount = Val(printable(item.updateCount))
-    if m.episodeCount < 1 then m.episodeCount = Val(printable(item.volumnCount))
-    m.suggestions = []
-    for each candidate in m.items
-        if candidate.contentId <> item.contentId and m.suggestions.Count() < 7 then m.suggestions.Push(candidate)
-    end for
-    m.catalogView.visible = false
-    m.detailView.visible = true
-    renderDetail()
-end sub
-
-sub renderDetail()
-    clear(m.detailView)
-    p = m.detailView
-    item = m.item
-    label(p, text(item.name), 192, 96, 750, 78, 54, "Sora-Bold")
-    subtitle = text(item.originalCountry) + "  " + text(item.releaseTime) + "     ★ " + printable(item.score)
-    label(p, subtitle.Trim(), 192, 177, 730, 44, 28, "DMSans-SemiBold", "0xFFCA62FF")
-    label(p, "Género", 192, 236, 140, 45, 27, "DMSans-Bold", "0xB6B6C1FF")
-    label(p, text(item.tags), 336, 236, 600, 45, 27)
-    label(p, "Director", 192, 296, 140, 45, 27, "DMSans-Bold", "0xB6B6C1FF")
-    label(p, text(item.director), 336, 296, 600, 45, 27)
-    label(p, "Reparto", 192, 347, 140, 45, 27, "DMSans-Bold", "0xB6B6C1FF")
-    label(p, text(item.actorDisplay), 336, 347, 600, 45, 27)
-    label(p, "Sinopsis", 192, 400, 140, 45, 27, "DMSans-Bold", "0xB6B6C1FF")
-    description = text(item.description)
-    if description = "" then description = text(item.introduction)
-    blurb = label(p, description, 336, 402, 575, 113, 27, "DMSans-Medium", "0xCBCBD3FF")
-    blurb.wrap = true
-    image(p, artwork(item, true), 960, 96, 768, 432)
-    image(p, "pkg:/images/logo.png", 1464, 120, 240, 61, "scaleToFit")
-    actions = ["Pantalla completa", "Idioma", "Resolución", "Favorito"]
-    icons = ["corners-out", "subtitles", "arrows-down-up", "star"]
-    if m.saved.DoesExist(item.contentId) then actions[3] = "En mi lista"
-    if item.programType = "teleplay" and m.episodeCount > 1 then actions[0] = "Episodios · " + m.episode.ToStr()
-    for i = 0 to 3
-        x = 192 + 387 * i
-        shade = "0x19191EFF"
-        if i = 0 then shade = "0xD60836FF"
-        shape(p, x, 543, 366, 69, shade)
-        image(p, "pkg:/images/" + icons[i] + ".png", x + 23, 554, 45, 45, "scaleToFit")
-        label(p, actions[i], x + 82, 549, 279, 52, 29, "DMSans-SemiBold")
-        if m.suggestionIndex < 0 and m.actionIndex = i then frame(p, x, 543, 366, 69)
-    end for
-    shape(p, 192, 637, 6, 30, "0xD60836FF")
-    label(p, "Quizás te guste", 219, 625, 780, 54, 36, "Sora-SemiBold")
-    for i = 0 to m.suggestions.Count() - 1
-        x = 192 + 213 * i
-        entry = m.suggestions[i]
-        image(p, artwork(entry, false), x, 684, 177, 249)
-        label(p, text(entry.name), x, 936, 177, 41, 23)
-        if m.suggestionIndex = i then frame(p, x, 684, 177, 249)
-    end for
 end sub
 
 sub linkRoku()
@@ -363,7 +130,7 @@ sub linkCreated(event)
         return
     end if
     m.link = response.data
-    renderLink("Escanea con la cámara del iPhone. Inicia sesión en Xstream y autoriza este Roku.", m.authOrigin + "/api/v1/roku-links/" + m.link.code + "/qr.png")
+    renderLink("Escanea con tu celular. Inicia sesión en Xstream y autoriza este Roku.", m.authOrigin + "/api/v1/roku-links/" + m.link.code + "/qr.png")
     m.pollTimer.control = "start"
 end sub
 
@@ -376,7 +143,7 @@ sub linkPolled(event)
     m.reqs.poll = invalid
     if not m.modal.visible or m.link = invalid then return
     response = event.GetData()
-    if response.status = 410
+    if response.status = 410 or response.status = 403
         m.pollTimer.control = "stop"
         m.link = invalid
         renderLink("El QR venció. Pulsa Atrás y vuelve a vincular.", "")
@@ -385,327 +152,582 @@ sub linkPolled(event)
             m.key = response.data.token
             m.registry.Write("deviceKey", m.key)
             m.registry.Flush()
-            closeModal()
+            closeLink()
             heartbeat()
-            prompt("Roku vinculado. Ya puedes reproducir.")
+            toast("Roku vinculado. Ya puedes reproducir.")
+            loadView()
         end if
     end if
 end sub
 
-sub closeModal()
+sub closeLink()
+    m.link = invalid
     m.pollTimer.control = "stop"
     m.modal.visible = false
-    m.link = invalid
-    m.dialogKind = ""
-    m.top.SetFocus(true)
-end sub
-
-sub prompt(message)
-    dialog = CreateObject("roSGNode", "Dialog")
-    dialog.title = "Xstream"
-    dialog.message = message
-    dialog.buttons = ["Aceptar"]
-    dialog.ObserveField("buttonSelected", "dismissDialog")
-    m.top.dialog = dialog
-end sub
-
-sub dismissDialog()
-    if m.top.dialog <> invalid then m.top.dialog.close = true
-    m.top.SetFocus(true)
-end sub
-
-sub showSearch()
-    dialog = CreateObject("roSGNode", "KeyboardDialog")
-    dialog.title = "Buscar por título, reparto o dirección"
-    dialog.text = m.q
-    dialog.buttons = ["Buscar", "Cancelar"]
-    dialog.ObserveField("buttonSelected", "searchSelected")
-    m.top.dialog = dialog
-end sub
-
-sub searchSelected(event)
-    if m.top.dialog = invalid then return
-    if event.GetData() = 0
-        m.q = m.top.dialog.text.Trim()
-        m.offset = 0
-        m.section = 0
-        m.zone = "cards"
-        loadPage()
+    if m.reqs.poll<>invalid
+        m.reqs.poll.unobserveField("result")
+        m.reqs.poll=invalid
     end if
-    dismissDialog()
+    m.dialogKind = ""
+    clear(m.modal)
 end sub
 
-sub startVideo()
+sub toast(message)
+    clear(m.notice)
+    shape(m.notice,310,910,1300,96,"0x25252DFF")
+    txt = label(m.notice,message,329,910,1262,96,29,"DMSans-SemiBold")
+    txt.horizAlign = "center"
+    txt.vertAlign = "center"
+    txt.wrap = true
+    m.hide.control = "start"
+end sub
+
+sub hideNotice()
+    clear(m.notice)
+end sub
+
+sub loadView()
+    m.pin = ""
+    m.busy = true
+    callApi("view","/api/v1/tv/view","loaded",m.state,m.key)
+end sub
+
+sub loaded(event)
+    m.reqs.view = invalid
+    m.busy = false
+    r = event.getData()
+    if r.status <> 200 or r.data = invalid
+        m.retry = true
+        toast("No se pudo abrir la pantalla. Pulsa OK para reintentar.")
+        return
+    end if
+    m.retry = false
+    m.view = r.data
+    if not m.view.linked and m.key <> "" then eraseDevice()
+    m.buttons = {}
+    for each control in m.view.controls
+        m.buttons[control.id] = control
+    end for
+    if m.buttons[m.focus] = invalid then m.focus = m.view.focus
+    clear(m.page)
+    m.clockLabel = invalid
+    m.pinLabel = invalid
+    m.fills = {}
+    m.highlight = invalid
+    m.scroll = m.page.createChild("Group")
+    m.fixed = m.page.createChild("Group")
+    m.isSeries = m.view.shift = 216
+    for each n in m.view.nodes
+        parent = m.fixed
+        if m.view.shift > 0 and not m.isSeries and n[1] >= 438 and n[2] >= 200 then parent = m.scroll
+        if m.isSeries and n[2] >= 855 then parent = m.scroll
+        x = n[1]
+        y = n[2]
+        w = n[3]
+        h = n[4]
+        if n[0] = "box"
+            node = shape(parent,x,y,w,h,colorString(n[5]))
+            if n[5] = "25252D" or n[5] = "370E1B" then m.fills[x.toStr()+"_"+y.toStr()] = {node:node, base:colorString(n[5])}
+        else if n[0] = "image"
+            uri = n[5]
+            mode = "scaleToFit"
+            if left(uri,8) = "https://"
+                mode = "scaleToZoom"
+            else if left(uri,1) = "/"
+                uri = m.origin + uri
+            else
+                if uri = "gradient" then mode = "scaleToFill"
+                uri = "pkg:/images/" + uri + ".png"
+            end if
+            pic = image(parent,uri,x,y,w,h,mode)
+        else if n[0] = "label"
+            txt = label(parent,n[5],x,y,w,h,n[6],n[8],colorString(n[7]))
+            txt.vertAlign = "center"
+            txt.horizAlign = n[9]
+            if h >= n[6]*2.5
+                txt.wrap = true
+                txt.numLines = int(h/(n[6]*1.15))
+            end if
+            if n[5] = "@clock" then m.clockLabel = txt
+            if n[5] = "@pin" then m.pinLabel = txt
+        end if
+    end for
+    if m.view.shift = 210 then m.scroll.clippingRect = [423,191,1410,889]
+    refreshLabels()
+    drawFocus()
+end sub
+
+function colorString(value) as String
+    if len(value) = 6 then return "0x"+value+"FF"
+    return "0x"+value
+end function
+
+sub refreshLabels()
+    if m.clockLabel <> invalid
+        clock = CreateObject("roDateTime")
+        clock.toLocalTime()
+        m.clockLabel.text = right("0"+clock.getHours().toStr(),2)+":"+right("0"+clock.getMinutes().toStr(),2)
+    end if
+    if m.pinLabel <> invalid then m.pinLabel.text = left("●●●●",len(m.pin))+mid("––––",len(m.pin)+1)
+end sub
+
+sub drawFocus()
+    clear(m.outline)
+    if m.highlight <> invalid then m.highlight.node.color = m.highlight.base
+    b = m.buttons[m.focus]
+    if b = invalid then return
+    a = b.box
+    offset = 0
+    if left(m.focus,4)="post" or m.focus="all" or left(m.focus,3)="rec" then offset = m.view.shift
+    m.scroll.translation = [0,-offset]
+    if m.view.shift = 210 then m.scroll.clippingRect = [423,191+offset,1410,889]
+    if m.isSeries
+        if offset > 0
+            m.fixed.clippingRect = [0,0,1920,623]
+        else
+            m.fixed.clippingRect = [0,0,1920,1080]
+        end if
+    end if
+    m.highlight = m.fills[a[0].toStr()+"_"+a[1].toStr()]
+    if m.highlight <> invalid and left(m.focus,3)<>"nav" then m.highlight.node.color = "0xD60836FF"
+    frame(m.outline,a[0],a[1]-offset,a[2],a[3])
+    if left(m.focus,3)<>"nav" and left(m.focus,4)<>"tool" then m.last = m.focus
+end sub
+
+sub navigate(act)
+    if act.op = "home"
+        m.stack = []
+    else if act.op = "go"
+        if m.stack.count() >= 24 then m.stack.shift()
+        m.stack.push({state:m.state,focus:m.focus})
+    end if
+    m.state = act.state
+    m.focus = ""
+    m.last = ""
+    loadView()
+end sub
+
+function previous() as Boolean
+    if m.overlay and m.stack.count() = m.videoDepth
+        resumeVideo()
+        return true
+    end if
+    if m.stack.count() > 0
+        prev = m.stack.pop()
+        m.state = prev.state
+        m.focus = prev.focus
+        m.last = ""
+        loadView()
+        return true
+    end if
+    if m.state.page <> "0202"
+        navigate({op:"home",state:{page:"0202"}})
+        return true
+    end if
+    if m.focus <> "nav0" and m.buttons <> invalid
+        m.focus = "nav0"
+        drawFocus()
+        return true
+    end if
+    return false
+end function
+
+sub execute(act)
+    op = act.op
+    if op = "back"
+        previous()
+    else if op = "link"
+        linkRoku()
+    else if op = "play"
+        startVideo(act)
+    else if op = "logout"
+        callApi("save","/api/v1/devices/logout","saved",{},m.key)
+        m.busy = true
+        m.saveKind = "logout"
+    else if op = "edit"
+        q = text(m.state.q)
+        if act.value = "clear"
+            q = ""
+        else if act.value = "erase"
+            if len(q)>0 then q = left(q,len(q)-1)
+        else if len(q)<36
+            q = q+act.value
+        end if
+        m.state.q = q
+        m.state.offset = 0
+        loadView()
+    else if op = "cache"
+        clear(m.page)
+        navigate({op:"replace",state:{page:"0818"}})
+    else if op = "pin"
+        if act.value = "Listo"
+            saveChange(act.kind,m.pin)
+            m.pin = ""
+        else if act.value = "Borrar"
+            if len(m.pin)>0 then m.pin = left(m.pin,len(m.pin)-1)
+        else if len(m.pin)<4
+            m.pin = m.pin+act.value
+        end if
+        refreshLabels()
+    else if op = "change"
+        saveChange(act.kind,act.value)
+    else if act.state <> invalid
+        if left(m.focus,3)="nav" and act.state.page = m.state.page and m.last <> "" and m.buttons[m.last] <> invalid
+            m.focus = m.last
+            drawFocus()
+        else
+            navigate(act)
+        end if
+    end if
+end sub
+
+sub saveChange(kind,value)
+    m.saveKind = kind
+    m.busy = true
+    callApi("save","/api/v1/tv/change","saved",{kind:kind,value:value,item:text(m.state.item)},m.key)
+end sub
+
+sub eraseDevice()
+    m.registry.delete("deviceKey")
+    m.registry.flush()
+    m.key = ""
+end sub
+
+sub saved(event)
+    m.reqs.save = invalid
+    m.busy = false
+    r = event.getData()
+    if m.saveKind="logout" and (r.status=200 or r.status=401)
+        eraseDevice()
+        navigate({op:"home",state:{page:"0202"}})
+    else if r.status=401
+        linkRoku()
+    else if r.status<>200
+        msg = "No se guardó el cambio."
+        if r.data <> invalid then msg = text(r.data.detail)
+        toast(msg)
+    else
+        toast(text(r.data.message))
+        if m.saveKind="pin" or m.saveKind="unlock" or m.saveKind="clear" or m.saveKind="read"
+            previous()
+        else
+            loadView()
+        end if
+    end if
+end sub
+
+sub startVideo(act)
     if m.key = ""
         linkRoku()
         return
     end if
-    m.clock.Mark()
-    callApi("play", "/api/v1/playback/" + m.item.contentId, "playLoaded", { quality: "720", episode: m.episode }, m.key, true)
-    emitEvent("play_request")
+    if m.overlay
+        progress()
+        restoreDetail()
+        m.videoMode = false
+        m.video.control = "stop"
+        m.video.visible = false
+        m.tick.control = "stop"
+    end if
+    m.playing = act
+    m.busy = true
+    toast("Preparando vídeo HD…")
+    callApi("play","/api/v1/playback/"+act.item,"playLoaded",{episode:act.episode,quality:"720"},m.key)
 end sub
 
 sub playLoaded(event)
     m.reqs.play = invalid
-    if m.screen <> "detail" then return
-    response = event.GetData()
-    if response.status = 401
+    m.busy = false
+    r = event.getData()
+    if m.playing = invalid then return
+    if r.status=401 or r.status=403
+        eraseDevice()
         linkRoku()
         return
     end if
-    if response.status <> 200 or response.data = invalid
-        prompt("No se pudo iniciar el vídeo en 720p. Vuelve a intentar.")
-        emitEvent("play_error")
+    if r.status<>200 or r.data=invalid
+        toast("No se pudo iniciar el vídeo. Pulsa OK para reintentar.")
         return
     end if
-    path = text(response.data.hlsH264)
-    if Left(path, 10) <> "/hls_h264/"
-        prompt("No hay una lista H.264 disponible.")
-        return
-    end if
-    stream = CreateObject("roSGNode", "ContentNode")
-    stream.url = m.origin + path
+    path = text(r.data.hlsH264)
+    if left(path,10)<>"/hls_h264/" then return
+    agent = CreateObject("roHttpAgent")
+    agent.SetCertificatesFile("common:/certs/ca-bundle.crt")
+    agent.addHeader("Authorization","Bearer "+m.key)
+    m.video.setHttpAgent(agent)
+    stream = CreateObject("roSGNode","ContentNode")
+    stream.url = m.origin+path
     stream.streamFormat = "hls"
-    stream.title = text(m.item.name)
-    m.started = false
+    stream.title = m.playing.name
+    stream.playStart = m.playing.start
     m.video.content = stream
     m.video.visible = true
-    m.video.SetFocus(true)
+    m.videoMode = true
+    m.started = false
+    m.page.visible = false
+    m.outline.visible = false
+    hideNotice()
+    m.top.setFocus(true)
     m.video.control = "play"
+    m.pick = 1
+    m.tick.control = "start"
+    drawTransport()
 end sub
 
 sub videoChanged()
-    state = m.video.state
-    if state = "playing" and not m.started
-        m.started = true
-        emitEvent("first_frame", m.clock.TotalMilliseconds())
-    else if state = "finished"
-        emitEvent("play_end")
+    if not m.videoMode then return
+    if m.video.state = "finished" or m.video.state = "error"
+        failed = m.video.state = "error"
         closeVideo()
-    else if state = "error"
-        emitEvent("play_error")
-        closeVideo()
-        prompt("El televisor no pudo reproducir esta señal de 720p.")
+        if failed then toast("No se pudo reproducir este título. Intenta de nuevo.")
+    else if m.video.state = "playing" or m.video.state = "paused"
+        if m.transport.visible then drawTransport()
+        if m.video.state = "playing" and not m.started
+            m.started=true
+            emitEvent("first_frame")
+        end if
     end if
+end sub
+
+sub optionsVideo(dest = "0408")
+    m.transport.visible = false
+    m.video.control = "pause"
+    m.video.setFocus(false)
+    m.top.setFocus(true)
+    m.overlay = true
+    m.videoDepth = m.stack.count()
+    m.beforeVideo = {state:m.state,focus:m.focus}
+    m.page.visible = true
+    m.outline.visible = true
+    m.state = {page:dest,item:m.playing.item,episode:m.playing.episode,offset:int((m.playing.episode-1)/9)*9}
+    m.focus = ""
+    loadView()
+end sub
+
+sub restoreDetail()
+    if not m.overlay then return
+    m.overlay = false
+    while m.stack.count()>m.videoDepth
+        m.stack.pop()
+    end while
+    m.state = m.beforeVideo.state
+    m.focus = m.beforeVideo.focus
+end sub
+
+sub resumeVideo()
+    restoreDetail()
+    m.page.visible = false
+    m.outline.visible = false
+    m.top.setFocus(true)
+    m.video.control = "resume"
+    drawTransport()
 end sub
 
 sub closeVideo()
-    m.video.visible = false
+    m.transport.visible = false
+    m.tick.control = "stop"
+    progress()
+    restoreDetail()
+    m.videoMode = false
     m.video.control = "stop"
-    m.top.SetFocus(true)
-end sub
-
-sub heartbeat()
-    emitEvent("heartbeat")
-end sub
-
-sub emitEvent(name, ms = invalid)
-    if m.key = "" then return
-    event = { name: name }
-    if ms <> invalid and ms <= 180000 then event.startup_ms = ms
-    callApi("event-" + name, "/api/v1/events", "eventSent", event, m.key, true)
-end sub
-
-sub eventSent(event)
-    source = event.GetRoSGNode()
-    for each id in m.reqs
-        if m.reqs[id] <> invalid and m.reqs[id].IsSameNode(source)
-            m.reqs[id] = invalid
-            exit for
-        end if
-    end for
-end sub
-
-sub detailSelect()
-    if m.suggestionIndex >= 0
-        showDetail(m.suggestions[m.suggestionIndex])
-    else if m.actionIndex = 0
-        if m.item.programType = "teleplay" and m.episodeCount > 1
-            m.modal.visible = true
-            m.dialogKind = "episode"
-            drawEpisode()
-        else
-            startVideo()
-        end if
-    else if m.actionIndex = 1
-        prompt("Usa el menú de opciones durante la reproducción para las pistas que tenga la señal.")
-    else if m.actionIndex = 2
-        prompt("HD · 720p")
+    m.video.visible = false
+    m.video.setFocus(false)
+    m.top.setFocus(true)
+    m.page.visible = true
+    m.outline.visible = true
+    if m.state.page="0901" and m.stack.count()>0
+        previous()
     else
-        key = m.item.contentId
-        if m.saved.DoesExist(key)
-            m.saved.Delete(key)
-        else
-            m.saved[key] = { contentId: key, name: m.item.name, posterList: m.item.posterList, score: m.item.score }
-        end if
-        m.registry.Write("saved", FormatJson(m.saved))
-        m.registry.Flush()
-        renderDetail()
+        loadView()
     end if
 end sub
 
-sub drawEpisode()
-    clear(m.modal)
-    shape(m.modal, 0, 0, 1920, 1080, "0x09090BD0")
-    shape(m.modal, 613, 350, 694, 340, "0x19191EFF")
-    shape(m.modal, 613, 350, 694, 6, "0xD60836FF")
-    label(m.modal, "Seleccionar episodio", 659, 395, 600, 70, 42, "Sora-Bold")
-    label(m.modal, "‹    " + m.episode.ToStr() + " de " + m.episodeCount.ToStr() + "    ›", 659, 478, 600, 81, 41, "DMSans-Bold")
-    label(m.modal, "← / → Cambiar     OK Reproducir", 659, 590, 600, 56, 25)
+sub progress()
+    if m.playing = invalid or m.video.position < 1 then return
+    body = {kind:"progress",item:m.playing.item,episode:m.playing.episode,position:int(m.video.position),duration:int(m.video.duration)}
+    callApi("progress","/api/v1/tv/change","progressSent",body,m.key)
+end sub
+
+sub progressSent(event)
+    m.reqs.progress = invalid
+end sub
+
+sub heartbeat()
+    refreshLabels()
+    if m.videoMode then progress()
+    emitEvent("heartbeat")
+end sub
+
+sub emitEvent(name)
+    if m.key<>"" then callApi("ping","/api/v1/events","pingSent",{name:name},m.key)
+end sub
+
+sub pingSent(event)
+    m.reqs.ping = invalid
+    if event.getData().status=401
+        eraseDevice()
+        if m.videoMode then closeVideo()
+        toast("La sesión terminó. Vuelve a vincular el televisor.")
+    end if
 end sub
 
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
-    if m.video.visible
-        if key = "back"
-            closeVideo()
-            emitEvent("play_end")
-            return true
-        end if
-        return false
-    end if
     if m.modal.visible
-        if m.dialogKind = "episode"
-            if key = "left" or key = "right"
-                delta = 1
-                if key = "left" then delta = -1
-                m.episode = clamp(m.episode + delta, 1, m.episodeCount)
-                drawEpisode()
-                return true
-            else if key = "OK"
-                closeModal()
-                renderDetail()
-                startVideo()
-                return true
-            end if
-        end if
-        if key = "back"
-            closeModal()
-            return true
-        end if
-        return false
-    end if
-    if key = "options"
-        linkRoku()
+        if key="back" then closeLink()
+        if key="OK" and m.link=invalid and m.reqs.newLink=invalid then linkRoku()
         return true
     end if
-    if m.screen = "detail"
-        if key = "back"
-            m.screen = "catalog"
-            m.detailView.visible = false
-            m.catalogView.visible = true
-        else if key = "down" and m.suggestions.Count() > 0
-            m.suggestionIndex = 0
-        else if key = "up"
-            m.suggestionIndex = -1
-        else if key = "left" or key = "right"
-            delta = 1
-            if key = "left" then delta = -1
-            if m.suggestionIndex < 0
-                m.actionIndex = clamp(m.actionIndex + delta, 0, 3)
-            else
-                m.suggestionIndex = clamp(m.suggestionIndex + delta, 0, m.suggestions.Count() - 1)
-            end if
-        else if key = "OK"
-            detailSelect()
-        else
-            return false
+    if m.videoMode and not m.overlay then return videoKey(key)
+    if m.busy
+        if key="back" and m.reqs.play<>invalid
+            m.playing = invalid
+            m.busy = false
+            m.reqs.play.unobserveField("result")
+            m.reqs.play = invalid
+            hideNotice()
         end if
-        if m.screen = "detail" then renderDetail()
         return true
     end if
-    if key = "fastforward" and m.offset + m.pageSize < m.total
-        m.offset = m.offset + m.pageSize
-        loadPage()
-    else if key = "rewind" and m.offset > 0
-        m.offset = m.offset - m.pageSize
-        loadPage()
-    else if m.zone = "menu"
-        if key = "up"
-            m.menuFocus = clamp(m.menuFocus - 1, 0, m.menu.Count() - 1)
-        else if key = "down"
-            m.menuFocus = clamp(m.menuFocus + 1, 0, m.menu.Count() - 1)
-        else if key = "right"
-            m.zone = "cards"
-        else if key = "OK" and m.reqs.catalog = invalid
-            m.section = m.menuFocus
-            m.offset = 0
-            m.q = ""
-            m.zone = "cards"
-            loadPage()
-            if m.menu[m.section].icon = "gear" then linkRoku()
-        else
-            return false
+    if m.retry and key="OK"
+        loadView()
+        return true
+    end if
+    if key="back" then return previous()
+    if key="options"
+        navigate({op:"go",state:{page:"0801"}})
+        return true
+    end if
+    if m.buttons=invalid then return false
+    b = m.buttons[m.focus]
+    if b=invalid then return false
+    if key="OK"
+        execute(b.action)
+    else if key="play"
+        if b.action.state<>invalid
+            src = b.action.state
+            if src.page="0401" or src.page="0502" then startVideo({item:src.item,episode:1,start:0,name:"Xstream"})
+        else if b.action.op="play"
+            execute(b.action)
         end if
-    else if m.zone = "header"
-        if key = "OK"
-            showSearch()
-        else if key = "down"
-            m.zone = "cards"
-        else if key = "left"
-            m.zone = "menu"
-        else
-            return false
-        end if
-    else if key = "back"
-        if m.section = 0 and m.q = "" and m.offset = 0 then return false
-        m.section = 0 : m.offset = 0 : m.q = ""
-        loadPage()
-    else if key = "OK"
-        if m.items.Count() > 0 and m.cardIndex < m.items.Count()
-            showDetail(m.items[m.cardIndex])
-        else if m.menu[m.section].icon = "gear"
-            linkRoku()
-        else
-            loadPage()
-        end if
-    else if key = "left" or key = "right" or key = "up" or key = "down"
-        moveCards(key)
     else
-        return false
+        target = b.edges[key]
+        if target=invalid then return false
+        if target="@ok"
+            execute(b.action)
+        else
+            if target="@last"
+                target = m.last
+                if m.buttons[target]=invalid then target=m.view.focus
+            end if
+            if m.buttons[target]<>invalid then m.focus=target
+            drawFocus()
+        end if
     end if
-    renderCatalog()
     return true
 end function
 
-function clamp(n, low, high) as Integer
-    if n < low then return low
-    if n > high then return high
-    return n
+function elapsed(seconds) as String
+    h = int(seconds/3600)
+    mins = int(seconds/60) mod 60
+    s = int(seconds) mod 60
+    return right("0"+h.toStr(),2)+":"+right("0"+mins.toStr(),2)+":"+right("0"+s.toStr(),2)
 end function
 
-sub moveCards(key)
-    index = m.cardIndex
-    start = 0 : finish = 1
-    if index >= 6
-        start = 6 : finish = 12
-    else if index >= 2
-        start = 2 : finish = 5
-    end if
-    if key = "left"
-        if index = start
-            m.zone = "menu"
-            m.menuFocus = m.section
-        else
-            m.cardIndex = index - 1
-        end if
-    else if key = "right"
-        if index < finish and index + 1 < m.items.Count() then m.cardIndex = index + 1
-    else if key = "up"
-        if index < 2
-            m.zone = "header"
-        else if index < 6
-            m.cardIndex = Int((index - 2) / 2)
-        else
-            m.cardIndex = clamp(2 + Int((index - 6) * 4 / 7), 2, 5)
-        end if
-    else if key = "down"
-        target = index
-        if index < 2
-            target = 2 + index * 2
-        else if index < 6
-            target = 6 + Int((index - 2) * 7 / 4)
-        end if
-        if target < m.items.Count() then m.cardIndex = target
+sub drawTransport()
+    clear(m.transport)
+    m.transport.visible = true
+    m.timeout = 6
+    image(m.transport,"pkg:/images/gradient.png",0,370,1920,710,"scaleToFill")
+    label(m.transport,m.playing.name,192,653,1536,74,54,"Sora-Bold")
+    m.nowLabel = label(m.transport,"",192,760,164,48,30,"DMSans-SemiBold")
+    m.endLabel = label(m.transport,"",1581,760,171,48,30,"DMSans-SemiBold")
+    shape(m.transport,369,779,1182,9,"0xFFFFFF65")
+    m.fillBar = shape(m.transport,369,779,1,9,"0xFF365DFF")
+    m.cursor = shape(m.transport,369,771,18,24,"0xFAFAFCFF")
+    if m.pick = -1 then frame(m.transport,369,754,1182,60)
+    playIcon = "pause"
+    if m.video.state="paused" then playIcon="play"
+    icons = ["rewind",playIcon,"fast-forward","subtitles","gear","question"]
+    names = ["","","","Idioma","Opciones",""]
+    xs = [192,300,408,951,1221,1539]
+    sizes = [87,87,87,246,294,87]
+    for i=0 to 5
+        shade="0x19191EFF"
+        if i=m.pick then shade="0xD60836FF"
+        shape(m.transport,xs[i],847,sizes[i],87,shade)
+        image(m.transport,"pkg:/images/"+icons[i]+".png",xs[i]+21,868,45,45,"scaleToFit")
+        if names[i]<>"" then label(m.transport,names[i],xs[i]+81,872,sizes[i]-87,48,30,"DMSans-SemiBold")
+        if i=m.pick then frame(m.transport,xs[i],847,sizes[i],87)
+    end for
+    updateTransport()
+end sub
+
+sub updateTransport()
+    duration = m.video.duration
+    currentPosition = m.video.position
+    if duration < 0 then duration = 0
+    if currentPosition < 0 then currentPosition = 0
+    m.nowLabel.text = elapsed(currentPosition)
+    m.endLabel.text = elapsed(duration)
+    if duration > 0
+        amount = int(1182*currentPosition/duration)
+        m.fillBar.width = amount
+        m.cursor.translation = [360+amount,771]
     end if
 end sub
+
+sub tickPlayer()
+    if not m.transport.visible then return
+    updateTransport()
+    if m.video.state="playing" then m.timeout=m.timeout-1
+    if m.timeout<=0 then m.transport.visible=false
+end sub
+
+function videoKey(key) as Boolean
+    if key="back"
+        closeVideo()
+        return true
+    end if
+    if key="options"
+        optionsVideo()
+        return true
+    end if
+    if not m.transport.visible and key<>"play" and key<>"fastforward" and key<>"rewind"
+        m.pick=1
+        drawTransport()
+        return true
+    end if
+    if key="play" or (key="OK" and m.pick=1)
+        if m.video.state="paused"
+            m.video.control="resume"
+        else
+            m.video.control="pause"
+        end if
+    else if key="fastforward" or (m.pick=-1 and key="right") or (key="OK" and m.pick=2)
+        if m.video.position+10 < m.video.duration then m.video.seek=m.video.position+10
+    else if key="rewind" or (m.pick=-1 and key="left") or (key="OK" and m.pick=0)
+        currentPosition=m.video.position-10
+        if currentPosition<0 then currentPosition=0
+        m.video.seek=currentPosition
+    else if key="up"
+        m.pick=-1
+    else if key="down"
+        if m.pick=-1
+            m.pick=1
+        else
+            m.transport.visible=false
+            return true
+        end if
+    else if key="right" and m.pick<5
+        m.pick=m.pick+1
+    else if key="left" and m.pick>0
+        m.pick=m.pick-1
+    else if key="OK" and m.pick>=3
+        targets=["0409","0408","0403"]
+        optionsVideo(targets[m.pick-3])
+        return true
+    end if
+    drawTransport()
+    return true
+end function

@@ -27,6 +27,24 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS events_device_ts ON events(device_id, ts);
+CREATE TABLE IF NOT EXISTS favorites (
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    content_id TEXT NOT NULL, created INTEGER NOT NULL,
+    PRIMARY KEY (device_id, content_id)
+);
+CREATE TABLE IF NOT EXISTS history (
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    content_id TEXT NOT NULL, position_ms INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0, title TEXT, poster TEXT,
+    program_type TEXT, updated INTEGER NOT NULL,
+    PRIMARY KEY (device_id, content_id)
+);
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, body TEXT, kind TEXT, read INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, created);
 """
 
 def digest(token):
@@ -55,7 +73,10 @@ class Store:
     def device(self, token):
         with self.db() as conn:
             row = conn.execute("""
-                SELECT d.id, d.name, d.platform FROM devices d
+                SELECT d.id, d.name, d.platform, d.user_id, u.name AS username,
+                       s.plan, s.expires_on,
+                       COALESCE(s.enabled=1 AND (s.expires_on IS NULL OR s.expires_on>=date('now')),0) AS entitled
+                FROM devices d
                 JOIN users u ON d.user_id=u.id
                 JOIN subscriptions s ON d.user_id=s.user_id
                 WHERE d.token_hash=? AND d.enabled=1 AND u.enabled=1 AND s.enabled=1
@@ -89,6 +110,68 @@ class Store:
             )
             conn.execute("DELETE FROM events WHERE ts<?", (now - 30 * 86400,))
             return True
+
+    # -- cliente: favoritos / historial / notificaciones ------------------- #
+
+    def favorites(self, device_id):
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT content_id FROM favorites WHERE device_id=? ORDER BY created DESC",
+                (device_id,),
+            ).fetchall()
+        return [r["content_id"] for r in rows]
+
+    def favorite_set(self, device_id, content_id, present):
+        now = int(time.time())
+        with self.db() as conn:
+            if present:
+                conn.execute("INSERT OR IGNORE INTO favorites VALUES(?,?,?)", (device_id, content_id, now))
+            else:
+                conn.execute("DELETE FROM favorites WHERE device_id=? AND content_id=?", (device_id, content_id))
+        return present
+
+    def history_upsert(self, device_id, content_id, position_ms, duration_ms, title, poster, program_type):
+        now = int(time.time())
+        with self.db() as conn:
+            conn.execute("""
+                INSERT INTO history VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(device_id,content_id) DO UPDATE SET
+                  position_ms=excluded.position_ms, duration_ms=excluded.duration_ms,
+                  title=excluded.title, poster=excluded.poster, program_type=excluded.program_type,
+                  updated=excluded.updated
+            """, (device_id, content_id, position_ms, duration_ms, title, poster, program_type, now))
+            conn.execute("DELETE FROM history WHERE device_id=? AND updated<?", (device_id, now - 90 * 86400))
+
+    def history_list(self, device_id):
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT content_id, position_ms, duration_ms, title, poster, program_type, updated FROM history "
+                "WHERE device_id=? ORDER BY updated DESC", (device_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def history_clear(self, device_id):
+        with self.db() as conn:
+            conn.execute("DELETE FROM history WHERE device_id=?", (device_id,))
+
+    def notifications(self, user_id):
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT id, title, body, kind, read, created FROM notifications "
+                "WHERE user_id=? ORDER BY created DESC LIMIT 100", (user_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def notifications_read(self, user_id):
+        with self.db() as conn:
+            conn.execute("UPDATE notifications SET read=1 WHERE user_id=?", (user_id,))
+
+    def notify(self, user_id, title, body, kind=""):
+        now = int(time.time())
+        with self.db() as conn:
+            conn.execute("INSERT INTO notifications(user_id,title,body,kind,created) VALUES(?,?,?,?,?)",
+                         (user_id, title, body, kind, now))
+            conn.execute("DELETE FROM notifications WHERE user_id=? AND created<?", (user_id, now - 90 * 86400))
 
     def stats(self):
         now = int(time.time())

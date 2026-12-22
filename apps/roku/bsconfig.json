@@ -1,0 +1,6 @@
+{
+  "rootDir": ".",
+  "files": ["manifest", "source/**/*", "components/**/*", "images/**/*", "fonts/**/*"],
+  "outFile": "../../../Xstream-Roku-0.4.zip",
+  "sourceMap": false
+}

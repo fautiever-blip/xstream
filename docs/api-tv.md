@@ -1,3 +1,5 @@
+> Documento histórico. Para las cuentas, los clientes y la instalación actual consulta [Xstream 0.4](../docs/TV-04.md).
+
 # Integración para PWA y TV
 
 Usa el mismo origen HTTPS para JSON y HLS. Apunta todos los clientes a `/api/v1`. Los identificadores `contentId` son opacos. Los adaptadores de cada TV se ocupan únicamente del mando, el reproductor nativo y el almacenamiento local de la clave.

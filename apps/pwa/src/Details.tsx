@@ -1,8 +1,7 @@
 import { Select } from './Select'
 import { useState, useEffect, useRef } from 'react'
 import type Hls from 'hls.js'
-import { recordDeviceEvent } from './api'
-import { createEngine, canPlayHevc } from './hls'
+import { createEngine } from './hls'
 import {
   base,
   byId,
@@ -16,35 +15,57 @@ import {
   getSimilar,
   type Item,
 } from './catalog'
-import { Icon, Meta, Save, Shelf, Empty, Loader, Art, play, detail, useApp } from './ui'
+import {
+  Icon,
+  Meta,
+  Save,
+  Shelf,
+  Empty,
+  Loader,
+  Art,
+  play,
+  detail,
+  useApp,
+} from './ui'
 import { MovieGallery } from './MovieGallery'
 import { frames, images } from './artwork'
-type Track = { language?: string; lang?: string; name?: string; label?: string; enabled?: boolean }
+type Track = {
+  language?: string
+  lang?: string
+  name?: string
+  label?: string
+  enabled?: boolean
+}
 type Native = HTMLVideoElement & { audioTracks?: ArrayLike<Track> }
 const label = (track: Track, i: number) =>
-  track.label || track.name || track.lang || track.language || 'Pista ' + (i + 1)
+  track.label ||
+  track.name ||
+  track.lang ||
+  track.language ||
+  'Pista ' + (i + 1)
 function Player({ v, episode }: { v: Item; episode: number }) {
   const { settings, track, history } = useApp(),
-    [quality, setQuality] = useState(series(v) ? '720' : settings.quality)
+    [quality, setQuality] = useState('720')
   const [error, fail] = useState(''),
     [loading, wait] = useState(true),
     [attempt, retry] = useState(0)
   const video = useRef<Native>(null),
     hls = useRef<Hls | null>(null)
-  // HEVC passthrough: si el dispositivo decodifica h.265, servimos el flujo
-  // original (sin transcodificar); si falla, reintentamos con H.264.
-  const [hevc] = useState(() => canPlayHevc()),
-    [forceH264, setForceH264] = useState(false)
   const [audio, audios] = useState<string[]>([]),
     [sub, subs] = useState<string[]>([]),
     [language, choose] = useState(0),
     [subtitle, caption] = useState(-1)
-  const saved = history.find((p) => p.item.contentId === v.contentId && p.episode === episode)
+  const saved = history.find(
+    (p) => p.item.contentId === v.contentId && p.episode === episode,
+  )
   const resume = useRef(saved?.time || 0)
   function setAudio(index: number) {
     choose(index)
     if (hls.current) hls.current.audioTrack = index
-    else Array.from(video.current?.audioTracks || []).forEach((t, i) => (t.enabled = i === index))
+    else
+      Array.from(video.current?.audioTracks || []).forEach(
+        (t, i) => (t.enabled = i === index),
+      )
   }
   function setSub(index: number) {
     caption(index)
@@ -66,19 +87,28 @@ function Player({ v, episode }: { v: Item; episode: number }) {
     caption(-1)
     choose(0)
     function tracks() {
-      const a: Track[] = hls.current?.audioTracks || Array.from(el.audioTracks || [])
-      const s: Track[] = hls.current?.subtitleTracks || Array.from(el.textTracks)
+      const a: Track[] =
+        hls.current?.audioTracks || Array.from(el.audioTracks || [])
+      const s: Track[] =
+        hls.current?.subtitleTracks || Array.from(el.textTracks)
       audios(a.map(label))
       subs(s.map(label))
-      const preferred = a.findIndex((t) => (t.lang || t.language || '').startsWith(settings.language))
+      const preferred = a.findIndex((t) =>
+        (t.lang || t.language || '').startsWith(settings.language),
+      )
       if (preferred >= 0) setAudio(preferred)
-      else choose(Math.max(0, hls.current?.audioTrack ?? a.findIndex((t) => t.enabled)))
+      else
+        choose(
+          Math.max(0, hls.current?.audioTrack ?? a.findIndex((t) => t.enabled)),
+        )
       if (s.length)
         setSub(
           settings.subs
             ? Math.max(
                 0,
-                s.findIndex((t) => (t.lang || t.language || '').startsWith('es')),
+                s.findIndex((t) =>
+                  (t.lang || t.language || '').startsWith('es'),
+                ),
               )
             : -1,
         )
@@ -88,18 +118,12 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       started = true
       wait(false)
       tracks()
-      if (resume.current > 0 && resume.current < el.duration) el.currentTime = resume.current
+      if (resume.current > 0 && resume.current < el.duration)
+        el.currentTime = resume.current
       el.play().catch(() => {})
-    }
-    const requestedAt = performance.now()
-    let failureRecorded = false
-    function recordFirstFrame() {
-      recordDeviceEvent('first_frame', Math.min(180000, Math.round(performance.now() - requestedAt)))
     }
     function report(reason: string) {
       if (!ac.signal.aborted) {
-        if (!failureRecorded) recordDeviceEvent('play_error')
-        failureRecorded = true
         fail(reason)
         wait(false)
       }
@@ -111,12 +135,17 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       if (!Number.isFinite(el.duration) || el.currentTime < 2) return
       resume.current = el.currentTime
       last = el.currentTime
-      track({ item: v, episode, time: el.currentTime, duration: el.duration, updated: Date.now() })
+      track({
+        item: v,
+        episode,
+        time: el.currentTime,
+        duration: el.duration,
+        updated: Date.now(),
+      })
     }
     function progress() {
       if (Math.abs(el.currentTime - last) > 6) store()
     }
-    el.addEventListener('playing', recordFirstFrame, { once: true })
     el.addEventListener('loadedmetadata', ready)
     el.addEventListener('error', failed)
     el.addEventListener('timeupdate', progress)
@@ -138,18 +167,12 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           el.src = base + session.hlsH264
           return
         }
-        // hls.js (Chrome/Android): HEVC original si el dispositivo lo soporta,
-        // con fallback automático a H.264.
-        const useHevc = hevc && !forceH264
-        const playlist = useHevc ? session.hls : session.hlsH264
-        if (!playlist) return failed()
-        const url = base + playlist
+        const url = base + session.hlsH264
         const { Hls, instance } = engine
         hls.current = instance
         instance.on(Hls.Events.ERROR, (_, data) => {
           if (!data.fatal) return
-          if (hevc && !forceH264) setForceH264(true)
-          else failed()
+          failed()
         })
         instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, tracks)
         instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, tracks)
@@ -164,7 +187,6 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       store()
       ac.abort()
       window.removeEventListener('pagehide', store)
-      el.removeEventListener('playing', recordFirstFrame)
       el.removeEventListener('error', failed)
       el.removeEventListener('loadedmetadata', ready)
       el.removeEventListener('pause', store)
@@ -175,7 +197,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       el.removeAttribute('src')
       el.load()
     }
-  }, [quality, episode, attempt, v.contentId, forceH264])
+  }, [quality, episode, attempt, v.contentId])
   return (
     <div className="player">
       <div className="video">
@@ -186,24 +208,16 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           ref={video}
           poster={series(v) ? undefined : images(v, 'poster')[0]}
         />
-        {loading && (
-          <Loader
-            label={
-              quality === '1080' ? 'Preparando Full HD · puede tardar hasta 70 s' : 'Preparando vídeo'
-            }
-          />
-        )}
+        {loading && <Loader label="Preparando vídeo" />}
         {error && (
           <Empty icon="warning-circle" label={error}>
             <div className="buttons">
-              <button className="btn primary" onClick={() => retry(attempt + 1)}>
+              <button
+                className="btn primary"
+                onClick={() => retry(attempt + 1)}
+              >
                 Reintentar
               </button>
-              {quality === '1080' && (
-                <button className="btn secondary" onClick={() => setQuality('720')}>
-                  Usar HD
-                </button>
-              )}
             </div>
           </Empty>
         )}
@@ -214,9 +228,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           label="Calidad"
           value={quality}
           set={setQuality}
-          options={
-            series(v) ? { '720': '720p · HD' } : { '720': '720p · HD', '1080': '1080p · Full HD' }
-          }
+          options={{ '720': '720p · HD' }}
         />
         <Select
           caption
@@ -224,7 +236,9 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           value={String(language)}
           set={(key) => setAudio(Number(key))}
           options={
-            audio.length ? Object.fromEntries(audio.map((name, i) => [i, name])) : { '0': 'Original' }
+            audio.length
+              ? Object.fromEntries(audio.map((name, i) => [i, name]))
+              : { '0': 'Original' }
           }
         />
         <Select
@@ -313,7 +327,9 @@ export default function Details({
       </a>
       <div className={watching || gallery ? 'watchLayout' : undefined}>
         {watching && <Player v={v} episode={ep} />}
-        {gallery && <MovieGallery item={v} onUnavailable={() => setNoGallery(true)} />}
+        {gallery && (
+          <MovieGallery item={v} onUnavailable={() => setNoGallery(true)} />
+        )}
         <div className={'info ' + (watching || gallery ? 'watching' : '')}>
           {!watching && !gallery && <Art item={v} />}
           <div>

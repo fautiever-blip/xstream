@@ -1,14 +1,1 @@
-{
-  "cyx_690157842682605762807688": {
-    "name": "DW en Español",
-    "description": "Noticias internacionales, reportajes y documentales de Deutsche Welle en español desde Alemania.",
-    "url": "https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/master.m3u8",
-    "localOnly": true
-  },
-  "cyx_3292073992427583": {
-    "name": "Canal Once México",
-    "description": "Televisión pública del Instituto Politécnico Nacional. Cultura, ciencia, entrevistas y actualidad de México.",
-    "url": "https://vivo.canaloncelive.tv/securepkgr3/oncemexico/playlist.m3u8",
-    "localOnly": true
-  }
-}
+{}

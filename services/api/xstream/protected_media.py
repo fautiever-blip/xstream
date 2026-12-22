@@ -77,6 +77,11 @@ def checked_grant(request: Request, token: str):
         account = account_context(request, require_plan=True)
         if account is None or not secrets.compare_digest(account["token_hash"], row["web_session_hash"]):
             raise HTTPException(401, "Inicia sesión con la cuenta que abrió este vídeo")
+    else:
+        scheme, _, value = request.headers.get("Authorization", "").partition(" ")
+        device = request.app.state.store.device(value) if scheme.lower() == "bearer" and CODE.fullmatch(value) else None
+        if not device or device["id"] != row["device_id"]:
+            raise HTTPException(401, "Reproduce desde el televisor vinculado")
     return row["legacy_id"]
 
 

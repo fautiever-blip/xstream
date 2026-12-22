@@ -81,7 +81,11 @@ export type VodList = {
   items: Item[]
 }
 export type VodDetail = { item: Item }
-export type PlayResult = Session & { item: Item }
+export type PlayResult = {
+  hlsH264: string
+  quality: string
+  audioLangs?: string[]
+}
 export type LiveList = { total: number; items: Channel[] }
 export type Health = { ok: boolean; service: string; time: number }
 export type Status = {
@@ -97,9 +101,12 @@ export type Status = {
 
 export const base = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 
-const secureOrigin = (import.meta.env.VITE_XSTREAM_SECURE_ORIGIN || '').replace(/\/$/, '')
-const allowLegacyPlayback = import.meta.env.VITE_XSTREAM_LEGACY_PLAYBACK === 'true'
-type FetchOptions = { post?: boolean; timeout?: number; key?: string; json?: unknown }
+type FetchOptions = {
+  post?: boolean
+  timeout?: number
+  key?: string
+  json?: unknown
+}
 
 export async function api<T>(
   path: string,
@@ -114,18 +121,22 @@ export async function api<T>(
   const timer = setTimeout(abort, timeout)
   try {
     if (signal.aborted) controller.abort()
-    const res = await fetch((options.key ? secureOrigin || base : base) + '/api/' + path, {
+    const res = await fetch(base + '/api/' + path, {
       method: post ? 'POST' : 'GET',
       headers: {
         ...(options.key ? { Authorization: 'Bearer ' + options.key } : {}),
         ...(options.json ? { 'Content-Type': 'application/json' } : {}),
       },
       body: options.json ? JSON.stringify(options.json) : undefined,
+      credentials: 'same-origin',
       signal: controller.signal,
       cache: post ? 'no-store' : 'default',
     })
-    if (res.status === 401 && options.key)
-      throw new Error('El acceso de este dispositivo o su suscripción está inactivo.')
+    if (res.status === 401)
+      throw new Error(
+        'La sesión caducó. Vuelve a iniciar sesión desde Mi cuenta.',
+      )
+    if (res.status === 403) throw new Error('Necesitas una suscripción activa.')
     if (!res.ok)
       throw new Error(
         res.status === 404
@@ -193,39 +204,25 @@ async function swr<T>(key: string, loader: () => Promise<T>): Promise<T> {
 const versioned = import.meta.env.VITE_XSTREAM_V1 !== 'false'
 const catalogPath = versioned ? 'v1/catalog' : 'vod'
 
-export function getVod(params: VodParams, signal: AbortSignal): Promise<VodList> {
+export function getVod(
+  params: VodParams,
+  signal: AbortSignal,
+): Promise<VodList> {
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries(params))
     if (v !== undefined && v !== '') qs.set(k, String(v))
-  return swr('vod?' + qs.toString(), () => api<VodList>(catalogPath + '?' + qs.toString(), signal))
+  return swr('vod?' + qs.toString(), () =>
+    api<VodList>(catalogPath + '?' + qs.toString(), signal),
+  )
 }
 
-export function getVodDetail(contentId: string, signal: AbortSignal): Promise<VodDetail> {
-  return swr('vod/' + contentId, () => api<VodDetail>(catalogPath + '/' + encodeURIComponent(contentId), signal))
-}
-
-const deviceKeyName = 'xs.1.deviceKey'
-export function getDeviceKey() {
-  try { return localStorage.getItem(deviceKeyName) ?? '' } catch { return '' }
-}
-
-export function saveDeviceKey(key: string) {
-  if (key.trim()) localStorage.setItem(deviceKeyName, key.trim())
-  else localStorage.removeItem(deviceKeyName)
-}
-
-export function recordDeviceEvent(
-  name: 'heartbeat' | 'play_request' | 'first_frame' | 'play_error',
-  startupMs?: number,
-) {
-  const key = getDeviceKey()
-  if (!versioned || !key) return
-  void fetch((secureOrigin || base) + '/api/v1/events', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-    body: JSON.stringify({ name, startup_ms: startupMs }),
-    keepalive: true,
-  }).catch(() => {})
+export function getVodDetail(
+  contentId: string,
+  signal: AbortSignal,
+): Promise<VodDetail> {
+  return swr('vod/' + contentId, () =>
+    api<VodDetail>(catalogPath + '/' + encodeURIComponent(contentId), signal),
+  )
 }
 
 export function playSession(
@@ -233,51 +230,80 @@ export function playSession(
   params: PlayParams,
   signal: AbortSignal,
 ): Promise<PlayResult> {
-  const key = getDeviceKey()
-  if (versioned && (key || !allowLegacyPlayback)) {
-    if (!key) return Promise.reject(new Error('Vincula este dispositivo desde Mi cuenta para reproducir.'))
-    recordDeviceEvent('play_request')
-    return api<PlayResult>('v1/playback/' + encodeURIComponent(contentId), signal, {
-      post: true, key,
-      json: { quality: params.quality || '720', episode: params.episode || 1, retry: !!params.force },
-    })
-  }
-  const qs = new URLSearchParams()
-  if (params.quality) qs.set('quality', params.quality)
-  if (params.episode != null) qs.set('episode', String(params.episode))
-  if (params.force) qs.set('force', '1')
-  const suffix = qs.size ? '?' + qs.toString() : ''
-  return api<PlayResult>('play/' + encodeURIComponent(contentId) + suffix, signal, {
-    post: true,
-  })
+  return api<PlayResult>(
+    'v1/playback/' + encodeURIComponent(contentId),
+    signal,
+    {
+      post: true,
+      json: {
+        quality: '720',
+        episode: params.episode || 1,
+        retry: !!params.force,
+      },
+    },
+  )
 }
 
 export function getLive(limit = 5000, signal: AbortSignal): Promise<LiveList> {
-  return swr('live:' + limit, () => api<LiveList>('live?limit=' + limit, signal))
+  return swr('live:' + limit, async () => {
+    const page = async (offset: number) =>
+      api<LiveList>('v1/live?limit=120&offset=' + offset, signal)
+    const first = await page(0)
+    for (let i = 120; i < Math.min(limit, first.total); i += 360) {
+      const pages = await Promise.all(
+        [i, i + 120, i + 240]
+          .filter((o) => o < Math.min(limit, first.total))
+          .map(page),
+      )
+      first.items.push(...pages.flatMap((p) => p.items))
+    }
+    return first
+  })
 }
 
-export function getFeatured(signal: AbortSignal): Promise<{items: Item[]}> {
+export function getFeatured(signal: AbortSignal): Promise<{ items: Item[] }> {
   if (!versioned) return Promise.resolve({ items: [] })
-  return swr('v1/featured', () => api<{items: Item[]}>('v1/catalog/featured', signal))
+  return swr('v1/featured', () =>
+    api<{ items: Item[] }>('v1/catalog/featured', signal),
+  )
 }
 
 export function getFacets(signal: AbortSignal) {
-  if (!versioned) return Promise.all([getGenres(signal), getActors(signal)])
-    .then(([genres, actors]) => ({ ...genres, ...actors }))
-  return swr('v1/facets', () => api<GenreList & ActorList>('v1/catalog/facets', signal))
+  if (!versioned)
+    return Promise.all([getGenres(signal), getActors(signal)]).then(
+      ([genres, actors]) => ({ ...genres, ...actors }),
+    )
+  return swr('v1/facets', () =>
+    api<GenreList & ActorList>('v1/catalog/facets', signal),
+  )
 }
 
 export function getGenres(signal: AbortSignal): Promise<GenreList> {
-  return versioned ? getFacets(signal) : swr('catalog:genres', () => api<GenreList>('catalog/genres', signal))
+  return versioned
+    ? getFacets(signal)
+    : swr('catalog:genres', () => api<GenreList>('catalog/genres', signal))
 }
 
-export function getActors(signal: AbortSignal, limit = 200): Promise<ActorList> {
-  return versioned ? getFacets(signal) : swr('catalog:actors', () => api<ActorList>('catalog/actors?limit=' + limit, signal))
+export function getActors(
+  signal: AbortSignal,
+  limit = 200,
+): Promise<ActorList> {
+  return versioned
+    ? getFacets(signal)
+    : swr('catalog:actors', () =>
+        api<ActorList>('catalog/actors?limit=' + limit, signal),
+      )
 }
 
-export function getSimilar(contentId: string, signal: AbortSignal): Promise<SimilarList> {
+export function getSimilar(
+  contentId: string,
+  signal: AbortSignal,
+): Promise<SimilarList> {
   return swr('similar:' + contentId, () =>
-    api<SimilarList>('vod/' + encodeURIComponent(contentId) + '/similar', signal),
+    api<SimilarList>(
+      'vod/' + encodeURIComponent(contentId) + '/similar',
+      signal,
+    ),
   )
 }
 

@@ -1,90 +1,595 @@
-import { useState } from 'react'
-import type { FormEvent } from 'react'
+import {
+  useState,
+  useEffect,
+  useRef,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
+import { Icon, Avatar, Loader } from './ui'
+import './identity.css'
 
-const authOrigin = (import.meta.env.VITE_XSTREAM_SECURE_ORIGIN || '').replace(/\/$/, '')
-const sessionKey = 'xs.1.account'
-type Account = { session: string; username: string }
-
-function storedAccount(): Account | null {
-  try { return JSON.parse(sessionStorage.getItem(sessionKey) || 'null') as Account | null }
-  catch { return null }
+type Account = { username: string; entitled: boolean }
+type TV = {
+  id: number
+  platform: string
+  name: string
+  last_seen: number | null
 }
+type LinkInfo = { platform: string; expires: number }
+const platform = (s: string) =>
+  s === 'android-tv' ? 'Android TV' : s === 'roku' ? 'Roku' : 'Xstream'
+const codeFormat = /^[a-zA-Z0-9_-]{24}$/
 
-async function send(path: string, data?: object, session?: string) {
-  const res = await fetch(authOrigin + '/api/v1/' + path, {
-    method: 'POST', cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(session ? { Authorization: 'Bearer ' + session } : {}),
-    },
-    body: JSON.stringify(data || {}),
+async function call<T = unknown>(path: string, body?: object): Promise<T> {
+  const r = await fetch('/api/v1/' + path, {
+    method: body ? 'POST' : 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
   })
-  const result = await res.json()
-  if (!res.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Comprueba los datos.')
-  return result
+  const data = await r.json().catch(() => null)
+  if (!r.ok || !data)
+    throw new Error(
+      typeof data?.detail === 'string'
+        ? data.detail
+        : r.status === 422
+          ? 'Revisa los datos e inténtalo de nuevo.'
+          : 'No se pudo conectar con Xstream.',
+    )
+  return data
 }
 
-export default function AccountLink({ code = '' }) {
-  const [account, setAccount] = useState(storedAccount)
-  const [create, setCreate] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [done, setDone] = useState(false)
-  const [notice, setNotice] = useState('')
-  const validQR = /^[A-Za-z0-9_-]{24}$/.test(code)
-  async function login(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = event.currentTarget
-    const data = Object.fromEntries(new FormData(form))
-    setBusy(true)
-    setNotice('')
-    try {
-      if (create) {
-        await send('accounts/register', data)
-        setNotice('Cuenta solicitada. El administrador debe activarla antes de vincular el Roku.')
-        setCreate(false)
-      } else {
-        const next = await send('accounts/login', data)
-        sessionStorage.setItem(sessionKey, JSON.stringify(next))
-        setAccount(next)
+function fromQR(value: string) {
+  try {
+    const url = new URL(value)
+    if (
+      url.origin !== location.origin ||
+      url.search ||
+      url.hash ||
+      url.username ||
+      url.password
+    )
+      return ''
+    return url.pathname.match(/^\/vincular\/([A-Za-z0-9_-]{24})\/?$/)?.[1] || ''
+  } catch {
+    return ''
+  }
+}
+
+function Scanner({ exit }: { exit: () => void }) {
+  const video = useRef<HTMLVideoElement>(null)
+  const [notice, say] = useState(
+    'Abre Mi cuenta en tu televisor y elige Vincular TV.',
+  )
+  const [manual, set] = useState('')
+  function accept(value: string) {
+    const code = fromQR(value)
+    if (!code) {
+      say('Este QR no pertenece a Xstream. Escanea el código de la TV.')
+      return false
+    }
+    location.hash = '#/vincular/' + code
+    return true
+  }
+  useEffect(() => {
+    let stopped = false,
+      stream: MediaStream | undefined,
+      timer = 0
+    const camera = video.current!
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    async function start() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        })
+        if (stopped) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+        camera.srcObject = stream
+        await camera.play()
+        const { default: decode } = await import('jsqr')
+        function scan() {
+          if (stopped) return
+          if (camera.videoWidth && camera.videoHeight) {
+            const s = Math.min(
+              1,
+              800 / Math.max(camera.videoWidth, camera.videoHeight),
+            )
+            canvas.width = Math.round(camera.videoWidth * s)
+            canvas.height = Math.round(camera.videoHeight * s)
+            ctx.drawImage(camera, 0, 0, canvas.width, canvas.height)
+            const result = decode(
+              ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+              canvas.width,
+              canvas.height,
+            )
+            if (result && accept(result.data)) return
+          }
+          timer = window.setTimeout(scan, 230)
+        }
+        scan()
+      } catch {
+        stream?.getTracks().forEach((t) => t.stop())
+        if (!stopped)
+          say(
+            'No pudimos abrir la cámara. Usa la cámara del celular o pega el enlace del QR.',
+          )
       }
-      form.reset()
-    } catch (error) { setNotice((error as Error).message) }
-    finally { setBusy(false) }
-  }
-  async function approve() {
-    if (!account || !validQR) return
-    setBusy(true)
-    try {
-      await send('roku-links/' + code + '/approve', undefined, account.session)
-      setDone(true)
-      setNotice('Roku vinculado. Vuelve al televisor.')
-    } catch (error) { setNotice((error as Error).message) }
-    finally { setBusy(false) }
-  }
+    }
+    start()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      stream?.getTracks().forEach((t) => t.stop())
+      camera.srcObject = null
+    }
+  }, [])
   return (
-    <div className="wrap page account" style={{ maxWidth: 600 }}>
-      <h1>{code ? 'Vincular Roku' : 'Cuenta de Xstream'}</h1>
-      {code && !validQR ? <p role="alert">Escanea un código nuevo desde el Roku.</p> : account ? (
-        <form onSubmit={e => { e.preventDefault(); void approve() }}>
-          <p>Sesión iniciada como {account.username}.</p>
-          {validQR && !done && <button className="btn primary" disabled={busy}>Autorizar este Roku</button>}
-          <button type="button" className="btn secondary" onClick={() => {
-            sessionStorage.removeItem(sessionKey)
-            setAccount(null)
-            setNotice('')
-          }}>Cerrar sesión</button>
-        </form>
-      ) : (
-        <form onSubmit={login}>
-          <label>Usuario<input name="username" autoComplete="username" autoCapitalize="none" minLength={3} maxLength={32} required /></label>
-          <label>Clave<input name="password" type="password" autoComplete={create ? 'new-password' : 'current-password'} minLength={create ? 10 : 8} maxLength={128} required /></label>
-          <button className="btn primary" disabled={busy}>{create ? 'Registrarme' : 'Entrar'}</button>
-          <button type="button" className="btn secondary" onClick={() => { setCreate(!create); setNotice('') }}>
-            {create ? 'Ya tengo cuenta' : 'Crear una cuenta'}
-          </button>
-        </form>
-      )}
+    <>
+      <h2>Escanea el QR de tu TV</h2>
+      <div className="lens">
+        <video ref={video} playsInline muted autoPlay />
+        <i />
+      </div>
       <p role="status">{notice}</p>
-    </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          accept(manual.trim())
+        }}
+      >
+        <label>
+          Enlace del QR
+          <input
+            value={manual}
+            type="url"
+            inputMode="url"
+            onChange={(e) => set(e.target.value)}
+            placeholder="https://ogcorps.com/vincular/…"
+            required
+          />
+        </label>
+        <button className="btn primary">Continuar</button>
+      </form>
+      <button onClick={exit}>Cancelar</button>
+    </>
+  )
+}
+
+export default function AccountLink({
+  code = '',
+  children,
+  playback = false,
+  register = false,
+  scan = false,
+}: {
+  code?: string
+  children?: ReactNode
+  playback?: boolean
+  register?: boolean
+  scan?: boolean
+}) {
+  const [account, setAccount] = useState<Account | null | undefined>()
+  const [devices, list] = useState<TV[]>([])
+  const [info, link] = useState<LinkInfo>()
+  const [notice, say] = useState('')
+  const [busy, wait] = useState(false)
+  const [mode, select] = useState(
+    register ? 'register' : scan ? 'scan' : 'login',
+  )
+  const [show, reveal] = useState(false)
+  const [pending, confirm] = useState<number | null>(null)
+  const [unavailable, failed] = useState(false)
+  const generation = useRef(0)
+  async function refresh() {
+    const g = ++generation.current
+    try {
+      const r = await fetch('/api/v1/accounts/me', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+      if (g !== generation.current) return
+      if (r.status === 401) {
+        setAccount(null)
+        list([])
+        return
+      }
+      if (!r.ok) throw Error()
+      const data = await r.json()
+      if (g !== generation.current) return
+      setAccount(data)
+      if (!children && !code) {
+        const tvs = await call<{ items: TV[] }>('accounts/devices')
+        if (g === generation.current) list(tvs.items)
+      }
+    } catch {
+      if (g === generation.current) {
+        say('Sin conexión con la cuenta. Vuelve a intentarlo.')
+        setAccount(null)
+      }
+    }
+  }
+  useEffect(() => {
+    refresh()
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    window.addEventListener('pageshow', onFocus)
+    document.addEventListener('visibilitychange', onFocus)
+    if (code) {
+      if (codeFormat.test(code))
+        call<LinkInfo>('roku-links/' + code)
+          .then(link)
+          .catch(() => failed(true))
+      else failed(true)
+    }
+    return () => {
+      generation.current++
+      window.removeEventListener('pageshow', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
+    }
+  }, [code])
+  function change(v: string) {
+    select(v)
+    say('')
+    reveal(false)
+    confirm(null)
+  }
+  async function perform(action: () => Promise<void>) {
+    if (busy) return
+    wait(true)
+    say('')
+    try {
+      await action()
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Inténtalo de nuevo.')
+    } finally {
+      wait(false)
+    }
+  }
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const username = String(fields.get('username') || '').trim()
+    const password = String(fields.get('password') || '')
+    perform(async () => {
+      if (mode === 'register' && password !== fields.get('confirm'))
+        throw Error('Las contraseñas no coinciden.')
+      if (mode === 'register') {
+        await call('accounts/register', { username, password })
+        change('pending')
+      } else {
+        await call('accounts/login', { username, password })
+        window.dispatchEvent(new Event('accountchange'))
+        await refresh()
+        if (mode !== 'scan') change('account')
+      }
+    })
+  }
+  function logout() {
+    perform(async () => {
+      await call('accounts/logout', {})
+      window.dispatchEvent(new Event('accountchange'))
+      generation.current++
+      setAccount(null)
+      list([])
+      change('login')
+    })
+  }
+  if (account === undefined) return <Loader label="Comprobando sesión" />
+  if (children && account?.entitled) return <>{children}</>
+  const creating = mode === 'register'
+  const tv = platform(info?.platform || '')
+  const headline = code
+    ? 'Conecta tu TV'
+    : playback
+      ? 'Continúa viendo'
+      : account
+        ? 'Mi cuenta'
+        : 'Tu cuenta Xstream'
+  const intro = code
+    ? 'Comprueba el dispositivo antes de autorizarlo.'
+    : playback
+      ? 'Inicia sesión para reproducir este contenido.'
+      : 'Usa la misma cuenta en la web, en tu celular y en el televisor.'
+  const submitButton = (t: string) => (
+    <button disabled={busy} className="btn primary">
+      {busy ? 'Un momento…' : t}
+    </button>
+  )
+  return (
+    <section className="identity wrap">
+      <div className="idIntro">
+        <img src="/symbol.svg" alt="" width="66" height="56" />
+        <h1>{headline}</h1>
+        <p>{intro}</p>
+        <div className="idDevices">
+          <Icon name="device-mobile" size={32} />
+          <b />
+          <Icon name="television-simple" size={42} />
+        </div>
+      </div>
+      <div className="idPanel" aria-busy={busy}>
+        {mode === 'done' ? (
+          <>
+            <Icon name="check-circle" size={66} />
+            <h2>Televisor autorizado</h2>
+            <p>
+              Tu {tv} se conectará en unos segundos. Ya puedes volver al
+              televisor.
+            </p>
+            <a className="btn primary" href="/#/acceso">
+              Ver dispositivos
+            </a>
+          </>
+        ) : unavailable ? (
+          <>
+            <h2>Código no disponible</h2>
+            <p>
+              El enlace venció o ya se usó. Abre Vincular TV otra vez para
+              generar un QR nuevo.
+            </p>
+            <a href="/#/escanear" className="btn primary">
+              Escanear otro QR
+            </a>
+          </>
+        ) : !account ? (
+          mode === 'pending' ? (
+            <>
+              <Icon name="clock-counter-clockwise" size={50} />
+              <h2>Registro recibido</h2>
+              <p>
+                El administrador debe activar tu cuenta y tu plan. Después
+                podrás iniciar sesión y vincular la TV.
+              </p>
+              <button className="btn primary" onClick={() => change('login')}>
+                Volver al acceso
+              </button>
+            </>
+          ) : (
+            <>
+              <h2>{creating ? 'Crear cuenta' : 'Iniciar sesión'}</h2>
+              <form key={mode} onSubmit={submit}>
+                <label>
+                  Usuario
+                  <input
+                    name="username"
+                    autoCapitalize="none"
+                    autoComplete="username"
+                    pattern="[a-zA-Z0-9_.\-]{3,32}"
+                    title="De 3 a 32 letras, números, puntos, guiones o guiones bajos"
+                    required
+                    placeholder="Tu usuario"
+                    maxLength={32}
+                  />
+                </label>
+                <label>
+                  Contraseña
+                  <div className="secret">
+                    <input
+                      name="password"
+                      required
+                      minLength={creating ? 10 : 8}
+                      maxLength={128}
+                      type={show ? 'text' : 'password'}
+                      autoComplete={
+                        creating ? 'new-password' : 'current-password'
+                      }
+                      placeholder={
+                        creating ? 'Al menos 10 caracteres' : 'Tu contraseña'
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() => reveal(!show)}
+                      aria-label={
+                        show ? 'Ocultar contraseña' : 'Ver contraseña'
+                      }
+                    >
+                      <Icon name={show ? 'eye-slash' : 'eye'} />
+                    </button>
+                  </div>
+                </label>
+                {creating && (
+                  <>
+                    <label>
+                      Confirmar contraseña
+                      <input
+                        type="password"
+                        required
+                        name="confirm"
+                        autoComplete="new-password"
+                      />
+                    </label>
+                    <small>
+                      El administrador activará tu cuenta y la suscripción.
+                    </small>
+                  </>
+                )}
+                {submitButton(creating ? 'Registrarme' : 'Entrar')}
+              </form>
+              <button
+                disabled={busy}
+                className="idSwitch"
+                onClick={() => change(creating ? 'login' : 'register')}
+              >
+                {creating ? 'Ya tengo cuenta' : 'Crear una cuenta'}
+              </button>
+            </>
+          )
+        ) : !account.entitled ? (
+          <>
+            <h2>Plan pendiente</h2>
+            <p>
+              Hola, {account.username}. Contacta al administrador para activar
+              tu suscripción.
+            </p>
+            <button onClick={logout}>Cerrar sesión</button>
+          </>
+        ) : code ? (
+          <>
+            <Icon name="television-simple" size={60} />
+            <h2>Vincular {tv}</h2>
+            <p>
+              Se usará la cuenta <strong>{account.username}</strong>. Autoriza
+              solo el código que aparece ahora en tu propio televisor.
+            </p>
+            <button
+              className="btn primary"
+              disabled={!info || busy}
+              onClick={() =>
+                perform(async () => {
+                  await call('roku-links/' + code + '/approve', {})
+                  change('done')
+                })
+              }
+            >
+              Autorizar {tv}
+            </button>
+            <button onClick={logout}>Usar otra cuenta</button>
+            <a href="/#/acceso">Cancelar</a>
+          </>
+        ) : mode === 'scan' ? (
+          <Scanner exit={() => change('account')} />
+        ) : mode === 'password' ? (
+          <>
+            <h2>Cambiar contraseña</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const f = new FormData(e.currentTarget)
+                perform(async () => {
+                  await call('accounts/password', {
+                    current: f.get('current'),
+                    new: f.get('new'),
+                  })
+                  setAccount(null)
+                  window.dispatchEvent(new Event('accountchange'))
+                  change('login')
+                  say('Contraseña actualizada. Vuelve a iniciar sesión.')
+                })
+              }}
+            >
+              <label>
+                Contraseña actual
+                <input
+                  required
+                  type="password"
+                  name="current"
+                  autoComplete="current-password"
+                />
+              </label>
+              <label>
+                Nueva contraseña
+                <input
+                  required
+                  type="password"
+                  minLength={12}
+                  maxLength={128}
+                  placeholder="Mínimo 12 caracteres"
+                  name="new"
+                  autoComplete="new-password"
+                />
+              </label>
+              <small>
+                Se cerrarán las sesiones y se desconectarán los televisores.
+              </small>
+              {submitButton('Actualizar contraseña')}
+            </form>
+            <button onClick={() => change('account')}>Cancelar</button>
+          </>
+        ) : mode === 'help' ? (
+          <>
+            <h2>Ayuda y comentarios</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const f = new FormData(e.currentTarget)
+                perform(async () => {
+                  await call('accounts/feedback', { message: f.get('message') })
+                  change('account')
+                  say('Comentario enviado.')
+                })
+              }}
+            >
+              <label>
+                Cuéntanos qué ocurrió
+                <textarea required name="message" maxLength={400} />
+              </label>
+              {submitButton('Enviar comentario')}
+            </form>
+            <button onClick={() => change('account')}>Cancelar</button>
+          </>
+        ) : (
+          <>
+            <div className="idUser">
+              <Avatar />
+              <div>
+                <h2>{account.username}</h2>
+                <small>Suscripción activa</small>
+              </div>
+            </div>
+            <button className="btn primary" onClick={() => change('scan')}>
+              <Icon name="corners-out" /> Escanear QR de la TV
+            </button>
+            <h3>Dispositivos vinculados</h3>
+            {!devices.length && <p>Aún no has vinculado un televisor.</p>}
+            {devices.map((d) => (
+              <div className="idRow" key={d.id}>
+                <Icon name="television-simple" />
+                <div>
+                  <strong>{platform(d.platform)}</strong>
+                  <small>
+                    {d.last_seen
+                      ? new Date(d.last_seen * 1000).toLocaleString('es')
+                      : 'Conectado'}
+                  </small>
+                </div>
+                {pending === d.id ? (
+                  <>
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        perform(async () => {
+                          await call('accounts/devices/' + d.id + '/revoke', {})
+                          await refresh()
+                          confirm(null)
+                        })
+                      }
+                    >
+                      Confirmar
+                    </button>
+                    <button onClick={() => confirm(null)} aria-label="Cancelar">
+                      <Icon name="x" />
+                    </button>
+                  </>
+                ) : (
+                  <button onClick={() => confirm(d.id)}>Desvincular</button>
+                )}
+              </div>
+            ))}
+            <div className="idLinks">
+              <a href="#/perfil">Editar perfil</a>
+              <button onClick={() => change('password')}>
+                Cambiar contraseña
+              </button>
+              <button onClick={() => change('help')}>Ayuda</button>
+              <button disabled={busy} onClick={logout}>
+                Cerrar sesión
+              </button>
+            </div>
+          </>
+        )}
+        {notice && (
+          <p className="idNotice" role="status">
+            {notice}
+          </p>
+        )}
+      </div>
+    </section>
   )
 }
