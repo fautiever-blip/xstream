@@ -1,6 +1,6 @@
 import { getFacets } from './api'
 import { Select } from './Select'
-import { loadGuide, stationLink, type Station } from './live'
+import { loadGuide, playableStation, stationLink, type Station } from './live'
 import { LivePlayer } from './LivePlayer'
 import { useEffect, useState, useMemo } from 'react'
 import { getVod, genreLabel, enrich, selection, series, tags, normalize, title, type Item } from './catalog'
@@ -300,14 +300,14 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
       })
     return () => ac.abort()
   }, [attempt])
-  const playable = useMemo(() => channels.filter((c) => c.url), [channels])
+  const playable = useMemo(() => channels.filter(playableStation), [channels])
   const current = playable.find((c) => encodeURIComponent(c.channelCode) === channelId)
   const visible = useMemo(
     () =>
       channels.filter(
         (c) =>
           (!fav || favorites.includes(c.channelCode)) &&
-          (!only || !!c.url) &&
+          (!only || playableStation(c)) &&
           normalize(c.name).includes(normalize(q.trim())),
       ),
     [fav, channels, q, favorites, only],
@@ -330,15 +330,17 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
       )}
       <div className="liveHead">
         {current ? <h2>Guía de canales</h2> : <h1>TV en vivo</h1>}
-        <Select
-          label="Disponibilidad"
-          value={only}
-          set={(value) => {
-            setOnly(value)
-            extend(36)
-          }}
-          options={{ '': 'Todos los canales', ready: 'Con señal (' + playable.length + ')' }}
-        />
+        {playable.length < channels.length && (
+          <Select
+            label="Disponibilidad"
+            value={only}
+            set={(value) => {
+              setOnly(value)
+              extend(36)
+            }}
+            options={{ '': 'Todos los canales', ready: 'Con reproductor (' + playable.length + ')' }}
+          />
+        )}
       </div>
       <div className="liveTools">
         <Search
@@ -363,8 +365,7 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
       </div>
       {!busy && (
         <p className="liveCount">
-          {visible.length} {visible.length === 1 ? 'canal' : 'canales'} ·{' '}
-          {visible.filter((c) => c.url).length} con señal
+          {visible.length} {visible.length === 1 ? 'canal' : 'canales'}
         </p>
       )}
       {busy ? (
@@ -383,11 +384,11 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
       ) : (
         <div className="channels">
           {visible.slice(0, limit).map((c) => (
-            <div className={'channel' + (c.url ? ' ready' : '')} key={c.channelCode}>
+            <div className={'channel' + (playableStation(c) ? ' ready' : '')} key={c.channelCode}>
               <button
-                aria-label={(c.url ? 'Ver en vivo ' : 'Ficha de ') + c.name}
+                aria-label={(playableStation(c) ? 'Ver en vivo ' : 'Ficha de ') + c.name}
                 onClick={() => {
-                  if (c.url) {
+                  if (playableStation(c)) {
                     if (c === current) document.querySelector('main')?.scrollTo({ top: 0 })
                     else location.hash = stationLink(c.channelCode)
                   } else set(c)
@@ -396,9 +397,9 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
                 <Art item={c} />
                 <span className="channelName">
                   <strong>{c.name}</strong>
-                  {c.url && <span className="signal">{c === current ? 'Seleccionado' : 'En vivo'}</span>}
+                  {playableStation(c) && <span className="signal">{c === current ? 'Seleccionado' : 'En vivo'}</span>}
                 </span>
-                {c.url && <Icon name="play" variant="solid" size={19} />}
+                {playableStation(c) && <Icon name="play" variant="solid" size={19} />}
               </button>
               <button
                 className="icon"

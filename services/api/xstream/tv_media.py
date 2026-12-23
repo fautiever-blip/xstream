@@ -7,7 +7,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .accounts import limit, no_store
+from .accounts import account_context, limit, no_store
 from .protected_media import issue_grant
 from .store import digest
 
@@ -84,13 +84,21 @@ async def start(kind: str, key: str, data: Access, request: Request):
     app = request.app.state
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     user = app.store.device(token) if scheme.lower() == "bearer" else None
-    if not user:
+    live = kind == "live"
+    web_session = None
+    if live and "authorization" not in request.headers:
+        user = account_context(request)
+        if not user:
+            raise HTTPException(401, "Inicia sesión para ver TV en vivo")
+        if not user["entitled"]:
+            raise HTTPException(403, "Necesitas una suscripción activa")
+        web_session = user["token_hash"]
+    elif not user:
         raise HTTPException(401, "Vincula el televisor con un plan activo")
     limit(request, "playback", 60)
-    live = kind == "live"
     if live:
         item = (await channels(app)).get(key)
-        if not item:
+        if not item or (web_session and item["restricted"]):
             raise HTTPException(404, "Canal no disponible")
         private = item["restricted"]
         path = "/api/live/play/" + quote(item["channelCode"], safe="")
@@ -109,5 +117,5 @@ async def start(kind: str, key: str, data: Access, request: Request):
     result = await origin(app, path, "POST")
     if live and result.get("sessionId") != "live_" + item["channelCode"].strip():
         raise HTTPException(502, "El canal no corresponde con la sesión")
-    return no_store(issue_grant(request, result, user, None, live=live,
+    return no_store(issue_grant(request, result, user, web_session, live=live,
                                 private=digest(data.access) if private else None))

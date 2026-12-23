@@ -116,25 +116,9 @@ Los filtros, las preferencias de cuenta, la galería y los reproductores usan `s
 
 ## Integración de televisión en vivo
 
-Al revisar la instancia de Xuper se encontraron 1036 canales con 2146 registros de dirección. En `liveAddressList` figuran AVFormat, cdnType, license, playCode, quality y tag. El servidor ofrece el listado en `GET /api/live` y no entrega manifiestos HLS para esos canales. El endpoint `POST /api/play` corresponde al servicio de películas y series. Xstream no envía códigos de canal a ese endpoint ni expone licencias en la interfaz.
+La web y la PWA comparten la guía y el reproductor en `#/tv`. La guía paginada `GET /api/v1/live` entrega un `channelKey` por canal y excluye los canales restringidos. Al elegir un canal, [el reproductor](src/LivePlayer.tsx) solicita `POST /api/v1/tv/playback/live/{channelKey}` con la cookie de sesión de la cuenta. El servidor exige un plan activo y entrega una URL HLS temporal del mismo origen. Las listas y los segmentos se validan en cada petición y dejan de funcionar al cerrar sesión. El servicio de caché de la PWA no guarda estas rutas.
 
-[El adaptador](src/live.ts) puede consumir una dirección `hlsH264` o `hlsUrl` añadida por el proveedor al objeto del canal o a una entrada de `liveAddressList`. Acepta HTTPS o una ruta absoluta del mismo servidor. Prioriza la respuesta de la API y omite la reproducción para canales marcados como restringidos. Si se usan rutas privadas adicionales, incluirlas en el proxy de desarrollo y producción. Un proveedor con sesiones temporales puede servir un manifiesto a través de una ruta estable autenticada que gestione la renovación en el servidor.
-
-También se puede asociar una señal autorizada por `channelCode` en [public/live-sources.json](public/live-sources.json). El fichero es público, se carga sin caché y no debe contener contraseñas, licencias ni enlaces firmados. En la compilación se publica como `/live-sources.json`. Ejemplo para una ruta de manifiesto propia que el operador debe proporcionar.
-
-```json
-{
-  "CODIGO_DEL_CANAL": {
-    "name": "Nombre del canal",
-    "description": "Información de la emisora",
-    "url": "/api/live-media/CODIGO_DEL_CANAL/master.m3u8"
-  }
-}
-```
-
-Las dos señales de demostración están marcadas con `localOnly`. Se activan en localhost, 127.0.0.1 y ::1. Corresponden a [DW en Español](https://github.com/iptv-org/iptv/blob/master/streams/de.m3u) y [Canal Once México](https://github.com/iptv-org/iptv/blob/master/streams/mx.m3u). Los manifiestos se reproducen desde los servidores de las emisoras. Su disponibilidad puede cambiar y no se incluyen derechos de redistribución. Para producción, configurar señales autorizadas por el proveedor. Si la guía no responde, el reproductor puede mostrar las señales independientes que tengan nombre y URL configurados.
-
-La marca En vivo indica que hay una URL configurada. El reproductor comprueba la señal al abrir el canal y permite reintentar si la conexión falla. Safari utiliza HLS nativo cuando está disponible y gestiona la calidad automáticamente. En navegadores de escritorio compatibles se usa hls.js con adaptación automática y selección de las resoluciones presentes en el manifiesto. El servidor de origen debe admitir CORS para el manifiesto, las listas secundarias y los segmentos. El botón Volver al directo se activa al pausar o acumular más de 12 segundos de retraso. El directo no se escribe en el historial de películas.
+[El adaptador](src/live.ts) da prioridad a la reproducción autenticada. El archivo público [live-sources.json](public/live-sources.json) se distribuye vacío. No incluir en él credenciales, licencias ni enlaces firmados. La etiqueta En vivo identifica un canal que se puede solicitar. La disponibilidad depende de la emisora. El reproductor comprueba la señal al abrir el canal y permite reintentar si la conexión falla. Safari utiliza HLS nativo cuando está disponible y gestiona la calidad automáticamente. En navegadores de escritorio compatibles se usa hls.js con adaptación automática y selección de las resoluciones presentes en el manifiesto. El servidor de origen debe admitir CORS para el manifiesto, las listas secundarias y los segmentos. El botón Volver al directo se activa al pausar o acumular más de 12 segundos de retraso. El directo no se escribe en el historial de películas.
 
 ## PWA y estados de interfaz
 

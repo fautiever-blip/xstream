@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
+import { AccessError } from './api'
 import { createEngine } from './hls'
 import { Select } from './Select'
-import { type Station, stationLink } from './live'
+import { type Station, resolveSignal, stationLink } from './live'
 import { Empty, Loader, Icon, useApp } from './ui'
 
 function Broadcast({ station }: { station: Station }) {
   const media = useRef<HTMLVideoElement>(null)
   const engine = useRef<Hls | null>(null)
   const [attempt, retry] = useState(0),
-    [error, fail] = useState(''),
+    [error, fail] = useState<Error | null>(null),
     [busy, wait] = useState(true)
   const [levels, setLevels] = useState<Record<string, string>>({})
   const [chosen, choose] = useState('auto'),
@@ -19,12 +20,14 @@ function Broadcast({ station }: { station: Station }) {
     const ac = new AbortController()
     let active = true
     wait(true)
-    fail('')
+    fail(null)
     choose('auto')
     setLevels({})
     delayed(false)
     function failed(reason: unknown = 'tiempo de espera') {
-      if (!active) return
+      if (!active || ac.signal.aborted) return
+      window.clearTimeout(deadline)
+      ac.abort()
       if (import.meta.env.DEV)
         console.warn(
           'TV en vivo',
@@ -32,11 +35,15 @@ function Broadcast({ station }: { station: Station }) {
           typeof reason === 'string' ? reason : video.error?.code || 'error de vídeo',
         )
       wait(false)
-      fail('No pudimos abrir esta señal. Comprueba tu conexión o prueba otro canal.')
+      fail(
+        reason instanceof AccessError
+          ? reason
+          : new Error('Esta señal no está disponible ahora. Reintenta o elige otro canal.'),
+      )
       engine.current?.stopLoad()
       video.pause()
     }
-    let deadline = window.setTimeout(failed, 25000)
+    let deadline = window.setTimeout(failed, 95000)
     function ready() {
       window.clearTimeout(deadline)
       wait(false)
@@ -62,11 +69,14 @@ function Broadcast({ station }: { station: Station }) {
       progress()
     }
     async function connect() {
-      if (!station.url) return failed()
+      const url = await resolveSignal(station, ac.signal)
+      if (!active || ac.signal.aborted) return
+      if (!url) return failed()
+      stalled()
       const player = await createEngine(video, ac.signal)
-      if (!active) return
+      if (!active || ac.signal.aborted) return
       if (!player) {
-        video.src = station.url
+        video.src = url
         return
       }
       const { Hls, instance: hls } = player
@@ -76,13 +86,14 @@ function Broadcast({ station }: { station: Station }) {
       })
       hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
         const options: Record<string, string> = {}
+        if (data.levels.length < 2) return
         data.levels.forEach((level, index) => {
           const value = level.height ? level.height + 'p' : Math.round(level.bitrate / 1000) + ' kb/s'
           if (!Object.values(options).includes(value)) options['level' + index] = value
         })
         setLevels(options)
       })
-      hls.loadSource(station.url)
+      hls.loadSource(url)
       hls.attachMedia(video)
     }
     video.addEventListener('loadeddata', ready, { once: true })
@@ -108,7 +119,7 @@ function Broadcast({ station }: { station: Station }) {
       video.removeAttribute('src')
       video.load()
     }
-  }, [station.url, attempt])
+  }, [station, attempt])
   function live() {
     const video = media.current!
     const end =
@@ -123,10 +134,13 @@ function Broadcast({ station }: { station: Station }) {
         <video ref={media} aria-label={station.name} controls playsInline />
         {busy && <Loader label="Conectando con el canal" />}
         {error && (
-          <Empty icon="warning-circle" label={error}>
+          <Empty icon="warning-circle" label={error.message}>
             <button className="btn primary" onClick={() => retry(attempt + 1)}>
               Reintentar
             </button>
+            {error instanceof AccessError && (
+              <a className="btn secondary" href="#/acceso">Mi cuenta</a>
+            )}
           </Empty>
         )}
       </div>

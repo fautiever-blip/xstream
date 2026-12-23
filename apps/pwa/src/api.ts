@@ -38,6 +38,7 @@ export type LiveAddress = {
 
 export type Channel = {
   channelCode: string
+  channelKey?: string
   name: string
   alias?: string
   quality?: string
@@ -108,6 +109,8 @@ type FetchOptions = {
   json?: unknown
 }
 
+export class AccessError extends Error {}
+
 export async function api<T>(
   path: string,
   signal: AbortSignal,
@@ -133,10 +136,10 @@ export async function api<T>(
       cache: post ? 'no-store' : 'default',
     })
     if (res.status === 401)
-      throw new Error(
+      throw new AccessError(
         'La sesión caducó. Vuelve a iniciar sesión desde Mi cuenta.',
       )
-    if (res.status === 403) throw new Error('Necesitas una suscripción activa.')
+    if (res.status === 403) throw new AccessError('Necesitas una suscripción activa.')
     if (!res.ok)
       throw new Error(
         res.status === 404

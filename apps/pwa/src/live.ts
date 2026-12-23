@@ -1,7 +1,20 @@
-import { getLive, base, type Channel } from './catalog'
+import { api, getLive, base, type Channel } from './catalog'
 
 type Source = { url: string; name?: string; description?: string; localOnly?: boolean }
 export type Station = Channel & { url?: string; description?: string; preview: boolean }
+export const playableStation = (station: Station) => Boolean(station.channelKey || station.url)
+
+export async function resolveSignal(station: Station, signal: AbortSignal) {
+  if (!station.channelKey) return station.url
+  const result = await api<{ live: boolean; hlsH264: string }>(
+    'v1/tv/playback/live/' + encodeURIComponent(station.channelKey),
+    signal,
+    { post: true, json: {} },
+  )
+  if (!result.live || !/^\/hls_h264\/[A-Za-z0-9_-]{43}\.m3u8$/.test(result.hlsH264)) return
+  return new URL(result.hlsH264, location.origin).href
+}
+
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
 
 function address(value: unknown, origin: string) {
@@ -40,17 +53,18 @@ export async function loadGuide(signal: AbortSignal) {
   for (const c of entries) {
     if (!c?.name || !c.channelCode) continue
     const allowed = [undefined, '0', 0, false].includes(c.restricted)
+    if (!allowed) continue
     const source = Object.hasOwn(additional, c.channelCode) ? additional[c.channelCode] : undefined
-    const fromApi = allowed
-      ? stream(c) ||
-        (Array.isArray(c.liveAddressList) ? c.liveAddressList.map(stream).find(Boolean) : undefined)
-      : undefined
+    const fromApi =
+      stream(c) ||
+      (Array.isArray(c.liveAddressList) ? c.liveAddressList.map(stream).find(Boolean) : undefined)
     const linked =
-      allowed && !fromApi && source && (!source.localOnly || local)
+      !fromApi && source && (!source.localOnly || local)
         ? address(source.url, location.origin)
         : undefined
     stations.set(c.channelCode, {
       channelCode: c.channelCode,
+      channelKey: c.channelKey,
       name: (linked && source?.name) || c.name.trim(),
       tags: c.tags || '',
       posterList: c.posterList,
@@ -80,7 +94,7 @@ export async function loadGuide(signal: AbortSignal) {
       ? 'No se pudieron cargar las señales adicionales.'
       : ''
   return {
-    stations: Array.from(stations.values()).sort((a, b) => Number(!!b.url) - Number(!!a.url)),
+    stations: Array.from(stations.values()).sort((a, b) => Number(playableStation(b)) - Number(playableStation(a))),
     warning,
   }
 }

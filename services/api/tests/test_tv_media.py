@@ -49,7 +49,7 @@ class TVMedia(TestCase):
         tmp = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"XSTREAM_BOOTSTRAP_USERNAME": "viewer",
                                                   "XSTREAM_BOOTSTRAP_PASSWORD": "test-fixture-only"}))
-        self.client = self.enterContext(TestClient(create_app(Path(tmp)/"empty", Path(tmp)/"state")))
+        self.client = self.enterContext(TestClient(create_app(Path(tmp)/"empty", Path(tmp)/"state"), base_url="https://testserver"))
         app = self.client.app.state
         app.catalog = TestCatalog()
         app.upstream._transport = httpx.MockTransport(origin)
@@ -79,6 +79,39 @@ class TVMedia(TestCase):
         self.assertNotIn("source.example", parts)
         self.assertEqual(get(parts.splitlines()[-1]).content, b"example")
         self.assertEqual(get(playlist.replace("index.m3u8", "0.ts")).status_code, 404)
+
+    def test_web_live(self):
+        guide = self.client.get("/api/v1/live").json()
+        self.assertEqual(guide["total"], 1)
+        channel = guide["items"][0]
+        self.assertNotIn("liveAddressList", channel)
+        path = "/api/v1/tv/playback/live/" + channel["channelKey"]
+        self.assertEqual(self.client.post(path, json={}).status_code, 401)
+        login = {"username": "viewer", "password": "test-fixture-only"}
+        self.assertEqual(self.client.post("/api/v1/accounts/login", json=login).status_code, 200)
+        self.assertEqual(self.client.post(path, json={}, headers={"Origin": "https://example.invalid"}).status_code, 403)
+        self.assertEqual(self.client.post("/api/v1/tv/playback/live/" + digest("R"), json={}).status_code, 404)
+        self.assertEqual(self.client.post("/api/v1/tv/playback/adult/private1", json={}).status_code, 401)
+        with self.client.app.state.store.db() as db:
+            db.execute("UPDATE subscriptions SET enabled=0")
+        self.assertEqual(self.client.post(path, json={}).status_code, 403)
+        with self.client.app.state.store.db() as db:
+            db.execute("UPDATE subscriptions SET enabled=1")
+        response = self.client.post(path, json={})
+        self.assertIn("no-store", response.headers["cache-control"])
+        master = response.json()["hlsH264"]
+        playlist = self.client.get(master).text.splitlines()[-1]
+        segment = self.client.get(playlist).text.splitlines()[-1]
+        self.assertEqual(self.client.get(segment).content, b"example")
+        with self.client.app.state.store.db() as db:
+            db.execute("UPDATE subscriptions SET enabled=0")
+        self.assertEqual(self.client.get(segment).status_code, 401)
+        with self.client.app.state.store.db() as db:
+            db.execute("UPDATE subscriptions SET enabled=1")
+        self.client.post("/api/v1/accounts/logout")
+        self.client.post("/api/v1/accounts/login", json=login)
+        for url in (master, playlist, segment):
+            self.assertEqual(self.client.get(url).status_code, 401)
 
     def test_parental(self):
         def change(kind, value):

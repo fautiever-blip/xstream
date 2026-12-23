@@ -259,7 +259,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ):
         data = await tv_media.guide(request.app.state, False, offset, limit, q)
-        fields = ("name", "channelCode", "tags", "posterList", "restricted", "quality")
+        fields = ("name", "channelCode", "channelKey", "tags", "posterList", "restricted", "quality")
         return {"total": data.get("total", 0), "items": [
             {k: c[k] for k in fields if k in c} for c in data.get("items", [])
         ]}
