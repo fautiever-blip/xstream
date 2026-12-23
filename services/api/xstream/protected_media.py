@@ -2,6 +2,7 @@ import asyncio
 import re
 import secrets
 import time
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -203,18 +204,57 @@ async def track_segment(request: Request, grant: str, track: str, number: int):
     return Response(data, media_type="video/mp2t", headers=HEADERS)
 
 
+async def live_window(app, ref):
+    # Multiple edges can return older windows. Keep only the last advancing
+    # playlist per station. Rewrite its opaque segment URLs per grant below.
+    windows = app.live_windows
+    path = f"/live_proxy/{ref}.m3u8"
+    for attempt in range(2):
+        previous = windows.get(ref)
+        try:
+            response = await app.upstream.get(path, timeout=10)
+            response.raise_for_status()
+            body = response.text
+            if not body.startswith("#EXTM3U") or len(body) > 131072:
+                raise HTTPException(502, "Lista de directo no válida")
+            seq = re.search(r"(?m)^#EXT-X-MEDIA-SEQUENCE:(\d+)", body)
+            if not seq:
+                return body
+            count = sum(s.startswith("/live_proxy/") for s in body.splitlines())
+            if not count:
+                raise HTTPException(502, "Lista de directo vacía")
+            edge = int(seq[1]) + count
+            previous = windows.get(ref)
+            if not previous or edge > previous[0]:
+                windows[ref] = (edge, time.monotonic(), body)
+                windows.move_to_end(ref)
+                if len(windows) > 256:
+                    windows.popitem(last=False)
+                return body
+        except httpx.HTTPError:
+            previous = windows.get(ref)
+        if previous and time.monotonic() - previous[1] < 18:
+            return previous[2]
+        if not attempt:
+            # The resolver deduplicates concurrent refreshes of the same channel.
+            try:
+                refresh = await app.upstream.post(
+                    "/api/live/play/" + quote(ref[5:], safe="") + "?force=1", timeout=12)
+                refresh.raise_for_status()
+            except httpx.HTTPError:
+                break
+    # Permit an encoder restart on the next connection, never rewind this response.
+    if previous and windows.get(ref) is previous and time.monotonic() - previous[1] > 40:
+        windows.pop(ref, None)
+    raise HTTPException(503, "Señal temporalmente no disponible")
+
+
 async def live_playlist(request, grant, ref):
-    try:
-        response = await request.app.state.upstream.get(f"/live_proxy/{ref}.m3u8")
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise HTTPException(503, "Señal temporalmente no disponible") from exc
-    if not response.text.startswith("#EXTM3U"):
-        raise HTTPException(502, "Lista de directo no válida")
+    body = await live_window(request.app.state, ref)
     # Only expose opaque IDs for paths actually returned by the local resolver.
     segments = request.app.state.live_segments
     lines = []
-    for raw in response.text.splitlines():
+    for raw in body.splitlines():
         line = raw.strip()
         if line.startswith("#"):
             if "URI=" in line.upper():

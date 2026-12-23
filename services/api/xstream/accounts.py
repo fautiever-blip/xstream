@@ -125,7 +125,7 @@ def account_context(request, require_plan=False):
         return None
     with request.app.state.store.db() as conn:
         row = conn.execute("""
-            SELECT a.token_hash,a.user_id,l.username,
+            SELECT a.token_hash,a.user_id,l.username,s.plan,s.expires_on,
                 COALESCE(s.enabled=1 AND (s.expires_on IS NULL OR s.expires_on>=date('now')),0) AS entitled
             FROM account_sessions a
             JOIN users u ON u.id=a.user_id
@@ -143,7 +143,18 @@ def current_account(request: Request):
     account = account_context(request)
     if account is None:
         raise HTTPException(401, "Inicia sesión en Xstream")
-    return no_store({"username": account["username"], "entitled": bool(account["entitled"])})
+    return no_store({"username": account["username"], "entitled": bool(account["entitled"]),
+                     "plan": account["plan"], "expires": account["expires_on"]})
+
+
+@router.get("/accounts/settings")
+def settings(request: Request):
+    user = signed_in(request)
+    store, uid = request.app.state.store, user["user_id"]
+    with store.db() as db:
+        row = db.execute("SELECT pin IS NOT NULL, prefs FROM tv_options WHERE user_id=?", (uid,)).fetchone()
+    return no_store({"parental": bool(row and row[0]), "prefs": row[1] if row else "000000",
+                     "notifications": store.notifications(uid)})
 
 
 @router.post("/accounts/logout")

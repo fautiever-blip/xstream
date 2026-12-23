@@ -7,8 +7,9 @@ import {
 } from 'react'
 import { Icon, Avatar, Loader } from './ui'
 import './identity.css'
+import { Membership, AccountSettings } from './Membership'
 
-type Account = { username: string; entitled: boolean }
+export type Account = { username: string; entitled: boolean; plan?: string; expires?: string }
 type TV = {
   id: number
   platform: string
@@ -60,10 +61,14 @@ function fromQR(value: string) {
 function Scanner({ exit }: { exit: () => void }) {
   const video = useRef<HTMLVideoElement>(null)
   const [notice, say] = useState(
-    'Abre Mi cuenta en tu televisor y elige Vincular TV.',
+    'Escanea el QR de Vincular TV o de un plan en Membresía.',
   )
   const [manual, set] = useState('')
   function accept(value: string) {
+    if (value.startsWith(location.origin + '/#/pago/') && /^#\/pago\/(casa|premium|individual)$/.test(value.slice(location.origin.length + 1))) {
+      location.hash = value.slice(location.origin.length + 1)
+      return true
+    }
     const code = fromQR(value)
     if (!code) {
       say('Este QR no pertenece a Xstream. Escanea el código de la TV.')
@@ -161,12 +166,16 @@ function Scanner({ exit }: { exit: () => void }) {
 }
 
 export default function AccountLink({
+  section = '',
+  plan = '',
   code = '',
   children,
   playback = false,
   register = false,
   scan = false,
 }: {
+  section?: string
+  plan?: string
   code?: string
   children?: ReactNode
   playback?: boolean
@@ -174,6 +183,16 @@ export default function AccountLink({
   scan?: boolean
 }) {
   const [account, setAccount] = useState<Account | null | undefined>()
+  const [summary, setSummary] = useState('')
+  useEffect(() => {
+    if (section !== 'pago' || !plan) return
+    const ac = new AbortController()
+    fetch('/api/v1/tv/plans', {signal: ac.signal}).then(r => r.json()).then(data => {
+      const p = data.items.find((p: {id:string})=> p.id === plan)
+      if (p && !ac.signal.aborted) setSummary(p.name + ' · USD ' + p.price.replace('.',',') + ' al mes')
+    }).catch(() => {})
+    return () => ac.abort()
+  }, [section,plan])
   const [devices, list] = useState<TV[]>([])
   const [info, link] = useState<LinkInfo>()
   const [notice, say] = useState('')
@@ -202,7 +221,7 @@ export default function AccountLink({
       const data = await r.json()
       if (g !== generation.current) return
       setAccount(data)
-      if (!children && !code) {
+      if (!children && !code && ['cuenta', 'acceso', 'escanear', 'registro'].includes(section)) {
         const tvs = await call<{ items: TV[] }>('accounts/devices')
         if (g === generation.current) list(tvs.items)
       }
@@ -282,16 +301,20 @@ export default function AccountLink({
   }
   if (account === undefined) return <Loader label="Comprobando sesión" />
   if (children && account?.entitled) return <>{children}</>
+  if (section === 'planes' || (section === 'pago' && account))
+    return <Membership account={account} plan={section === 'pago' ? plan || 'invalid' : ''} logout={logout} />
+  if (account && ['ajustes', 'avisos', 'pedidos'].includes(section))
+    return <AccountSettings section={section} call={call} />
   const creating = mode === 'register'
   const tv = platform(info?.platform || '')
-  const headline = code
+  const headline = section === 'pago' ? 'Confirma tu cuenta' : code
     ? 'Conecta tu TV'
     : playback
       ? 'Continúa viendo'
       : account
         ? 'Mi cuenta'
         : 'Tu cuenta Xstream'
-  const intro = code
+  const intro = section === 'pago' ? 'Tu selección se conservará al iniciar sesión. Vista previa sin cobros.' : code
     ? 'Comprueba el dispositivo antes de autorizarlo.'
     : playback
       ? 'Inicia sesión para reproducir este contenido.'
@@ -306,6 +329,7 @@ export default function AccountLink({
       <div className="idIntro">
         <img src="/symbol.svg" alt="" width="66" height="56" />
         <h1>{headline}</h1>
+        {summary && <h2>{summary}</h2>}
         <p>{intro}</p>
         <div className="idDevices">
           <Icon name="device-mobile" size={32} />
@@ -424,6 +448,7 @@ export default function AccountLink({
         ) : !account.entitled ? (
           <>
             <h2>Plan pendiente</h2>
+            <a className="btn primary" href="#/planes">Consultar planes</a>
             <p>
               Hola, {account.username}. Contacta al administrador para activar
               tu suscripción.
@@ -530,9 +555,13 @@ export default function AccountLink({
               <Avatar />
               <div>
                 <h2>{account.username}</h2>
-                <small>Suscripción activa</small>
+                <small>{account.plan || 'Suscripción'} · Activa{account.expires && ' hasta ' + account.expires}</small>
               </div>
             </div>
+            <nav className="accountShortcuts" aria-label="Servicios de cuenta">
+              {[['planes','crown','Membresía'],['pedidos','receipt','Pedidos'],['ajustes','shield-check','PIN y TV'],['avisos','bell','Avisos']].map(([url, icon, title]) =>
+                <a key={url} href={'#/'+url}><Icon name={icon} size={25}/>{title}</a>)}
+            </nav>
             <button className="btn primary" onClick={() => change('scan')}>
               <Icon name="corners-out" /> Escanear QR de la TV
             </button>

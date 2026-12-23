@@ -80,6 +80,70 @@ class TVMedia(TestCase):
         self.assertEqual(get(parts.splitlines()[-1]).content, b"example")
         self.assertEqual(get(playlist.replace("index.m3u8", "0.ts")).status_code, 404)
 
+    def test_live_guide_v6(self):
+        def render(page, **kwargs):
+            data = self.post("view", dict(client=6, page=page, **kwargs)).json()
+            controls = {c["id"]: c for c in data["controls"]}
+            reached = {data["focus"]}
+            for _ in controls:
+                for key in list(reached):
+                    if key in controls:
+                        reached.update(controls[key]["edges"].values())
+            self.assertFalse(set(controls)-reached, (page,set(controls)-reached))
+            return data, controls
+        data, buttons = render("0201")
+        self.assertEqual(data["preview"]["item"], digest("☆ TV+"))
+        self.assertEqual(data["window"], [438,210,944,531])
+        self.assertEqual(buttons["channel0"]["action"]["stream"], "live")
+        favorite = buttons["channel0"]["favorite"]
+        self.assertEqual(self.post("change", favorite).status_code, 200)
+        self.assertEqual(self.post("change", dict(kind="channel",value=digest("R"))).status_code,404)
+        for args in ({},{"item":"favorites"},{"item":"recent"},{"item":"kids"}):
+            guide, buttons = render("0302", **args)
+            self.assertNotIn("Restringido",str(guide))
+            if args.get("item")=="favorites":
+                self.assertIn("channel0", buttons)
+        self.assertIn("channel0", render("0303", q="publico")[1])
+        self.assertNotIn("channel0",render("0303", q="unknown")[1])
+        for p in self.client.get("/api/v1/tv/plans").json()["items"]:
+            data, buttons = render("0802", item=p["id"])
+            path = "/api/v1/tv/share.png?plan="+p["id"]
+            self.assertIn(path, str(data))
+            self.assertEqual(self.client.get(path).headers["content-type"],"image/png")
+        self.assertEqual(self.client.get("/api/v1/tv/share.png?plan=bad").status_code,404)
+        self.assertIn("plan2",render("0802")[1])
+
+    def test_live_ignores_older_edge(self):
+        counter = iter([101, 43, 102])
+        def edge(req):
+            if req.url.path.endswith("m3u8"):
+                seq = next(counter)
+                return httpx.Response(200,text=f"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:{seq}\n#EXTINF:5,\n"
+                                      + req.url.path[:-5] + f"/{seq}.ts\n")
+            return origin(req)
+        self.client.app.state.upstream._transport = httpx.MockTransport(edge)
+        master = self.post("playback/live/"+digest("☆ TV+"),{}).json()["hlsH264"]
+        url = self.client.get(master,headers=self.tv).text.splitlines()[-1]
+        windows = [self.client.get(url,headers=self.tv).text for _ in range(3)]
+        self.assertEqual(windows[0], windows[1])
+        self.assertIn("MEDIA-SEQUENCE:102", windows[2])
+
+    def test_tv_settings_from_web(self):
+        path = "/api/v1/accounts/settings"
+        self.assertEqual(self.client.get(path).status_code,401)
+        login = {"username":"viewer","password":"test-fixture-only"}
+        self.client.post("/api/v1/accounts/login",json=login)
+        self.assertEqual(self.client.get("/api/v1/accounts/me").json()["plan"],"Casa")
+        change = "/api/v1/tv/change"
+        self.assertEqual(self.client.post(change,json={"kind":"pref","value":"02"}).status_code,200)
+        self.assertEqual(self.client.post(change,json={"kind":"pin","value":"1234"}).status_code,200)
+        self.assertEqual(self.client.post(change,json={"kind":"unlock","value":"1234"}).status_code,401)
+        self.assertTrue(self.client.get(path).json()["parental"])
+        self.assertEqual(self.view("0814")["prefs"][0],"2")
+        self.assertEqual(self.client.post(change,json={"kind":"pin","value":"4567"}).status_code,403)
+        self.assertEqual(self.client.post(change,json={"kind":"pin","value":"1234"}).status_code,200)
+        self.assertFalse(self.client.get(path).json()["parental"])
+
     def test_web_live(self):
         guide = self.client.get("/api/v1/live").json()
         self.assertEqual(guide["total"], 1)
@@ -90,6 +154,11 @@ class TVMedia(TestCase):
         login = {"username": "viewer", "password": "test-fixture-only"}
         self.assertEqual(self.client.post("/api/v1/accounts/login", json=login).status_code, 200)
         self.assertEqual(self.client.post(path, json={}, headers={"Origin": "https://example.invalid"}).status_code, 403)
+        favorites = "/api/v1/tv/favorites"
+        self.assertEqual(self.client.post(favorites, json={"code":"R","present":True}).status_code,404)
+        self.assertEqual(self.client.post(favorites, json={"code":"☆ TV+","present":True}).status_code,200)
+        self.assertEqual(self.client.get(favorites).json()["channels"],["☆ TV+"])
+        self.assertIn("channel0",str(self.post("view",dict(client=6,page="0302",item="favorites")).json()))
         self.assertEqual(self.client.post("/api/v1/tv/playback/live/" + digest("R"), json={}).status_code, 404)
         self.assertEqual(self.client.post("/api/v1/tv/playback/adult/private1", json={}).status_code, 401)
         with self.client.app.state.store.db() as db:

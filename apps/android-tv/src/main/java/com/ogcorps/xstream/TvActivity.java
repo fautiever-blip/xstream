@@ -72,6 +72,10 @@ public final class TvActivity extends Activity {
 
   FrameLayout host, canvas, page, fixed, scrolling, pair;
   PlayerView video;
+  FrameLayout liveBanner;
+  boolean browsing, previewPending, fromFull;
+  int tuneEpoch;
+  final Runnable hideBanner = () -> liveBanner.setVisibility(View.GONE);
   ExoPlayer player;
   View frame, highlight;
   TextView clock, pinText, notice;
@@ -128,6 +132,8 @@ public final class TvActivity extends Activity {
           canvas.setTranslationX((r - l - 1920 * scale) / 2);
           canvas.setTranslationY((b - t - 1080 * scale) / 2);
         });
+    liveBanner = group(canvas);
+    liveBanner.setVisibility(View.GONE);
     page = group(canvas);
     frame = new View(this);
     GradientDrawable outline = new GradientDrawable();
@@ -208,7 +214,7 @@ public final class TvActivity extends Activity {
     v.setScaleType(
         src.equals("gradient")
             ? ImageView.ScaleType.FIT_XY
-            : src.startsWith("https://")
+            : src.startsWith("https://") && h > 80
                 ? ImageView.ScaleType.CENTER_CROP
                 : ImageView.ScaleType.FIT_CENTER);
     p.addView(v, params(x, y, w, h));
@@ -335,7 +341,14 @@ public final class TvActivity extends Activity {
     String screen = state.optString("page");
     boolean restricted = screen.equals("1201") || screen.equals("1202");
     if (!restricted && !overlay) lockPrivate();
-    JSONObject body = obj("client", 5);
+    boolean guide = screen.equals("0201") || screen.equals("0302") || screen.equals("0303");
+    if (!guide && !overlay && (browsing || previewPending)) {
+      release();
+      showPage();
+      fromFull = false;
+    }
+    JSONObject body = obj("client", 6);
+    if (guide && isChannel()) put(body, "tuned", playing.optString("item"));
     for (Iterator<String> it = state.keys(); it.hasNext(); ) {
       String name = it.next();
       put(body, name, state.opt(name));
@@ -367,6 +380,16 @@ public final class TvActivity extends Activity {
           view = data;
           prefs = data.optString("prefs", "000000");
           draw();
+          if (data.optBoolean("liveGuide")) {
+            if (!data.optBoolean("linked") && isChannel()) {
+              release();
+              showPage();
+              return;
+            }
+            if (isChannel()) showGuide();
+            else if (!previewPending && data.optJSONObject("preview") != null && !state.optBoolean("manual"))
+              play(data.optJSONObject("preview"), true);
+          }
         });
   }
 
@@ -471,8 +494,11 @@ public final class TvActivity extends Activity {
       return;
     }
     if (busy) {
+      tuneEpoch++;
+      previewPending = false;
       generation++;
       busy = false;
+      if (browsing && isChannel()) { showGuide(); return; }
       if (view == null) finish();
       else if (!stack.isEmpty()) back();
       return;
@@ -481,7 +507,20 @@ public final class TvActivity extends Activity {
       resumeVideo();
       return;
     }
-    if (player != null && !overlay) {
+    if (browsing && fromFull && !stack.isEmpty() && isChannel()) {
+      fromFull = false;
+      Entry prior = stack.removeLast();
+      state = prior.state;
+      focus = prior.focus;
+      fullChannel();
+      return;
+    }
+    if (isChannel() && !overlay && !browsing) {
+      showGuide();
+      load();
+      return;
+    }
+    if (player != null && !overlay && !browsing) {
       stopVideo();
       return;
     }
@@ -731,22 +770,72 @@ public final class TvActivity extends Activity {
 
   void resumeVideo() {
     restore();
+    if (isChannel()) { fullChannel(); return; }
     hidePage();
     player.play();
   }
 
-  void play(JSONObject action) {
+  boolean isChannel() {
+    return player != null && playing != null && playing.optBoolean("guide");
+  }
+
+  void showGuide() {
+    browsing = true;
+    hideBanner.run();
+    showPage();
+    canvas.setBackgroundColor(Color.TRANSPARENT);
+    JSONArray window = view.optJSONArray("window");
+    if (window == null) return;
+    float scale = canvas.getScaleX();
+    video.setLayoutParams(params(
+        Math.round(canvas.getTranslationX()+window.optInt(0)*scale),
+        Math.round(canvas.getTranslationY()+window.optInt(1)*scale),
+        Math.round(window.optInt(2)*scale), Math.round(window.optInt(3)*scale)));
+    video.hideController();
+  }
+
+  void fullChannel() {
+    browsing = false;
+    fromFull = false;
+    video.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
+    hidePage();
+    player.play();
+    liveBanner.removeAllViews();
+    box(liveBanner,0,824,1920,256,"09090BED");
+    box(liveBanner,118,861,146,48,"D60836");
+    label(liveBanner,118,861,146,48,"EN VIVO",24,"FAFAFC","DMSans-Bold","center");
+    label(liveBanner,300,846,1370,76,playing.optInt("number")+"   "+playing.optString("name"),
+        40,"FAFAFC","Sora-Bold","left");
+    label(liveBanner,1600,854,190,56,android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()).toString(),
+        32,"FAFAFC","DMSans-Bold","right");
+    image(liveBanner,118,949,42,42,"television-simple");
+    label(liveBanner,182,940,1510,62,"OK   Guía de canales          Menú   Idioma          Atrás   Volver",
+        28,"FAFAFC","DMSans-Medium","left");
+    liveBanner.setVisibility(View.VISIBLE);
+    ui.removeCallbacks(hideBanner);
+    ui.postDelayed(hideBanner,5000);
+  }
+
+  void play(JSONObject action) { play(action,false); }
+
+  void play(JSONObject action, boolean preview) {
     if (token.isEmpty()) {
       link();
       return;
     }
-    if (player != null) {
+    if (isChannel() && playing.optString("item").equals(action.optString("item"))) {
+      fullChannel();
+      return;
+    }
+    if (!preview && action.optBoolean("guide")) hideBanner.run();
+    if (player != null && !isChannel()) {
       report();
       restore();
       release();
     }
-    int epoch = ++generation;
-    busy = true;
+    int epoch = ++tuneEpoch;
+    previewPending = preview;
+    if (!preview) busy = true;
     String stream = action.optString("stream");
     boolean live = "live".equals(stream);
     toast(live ? "Conectando con el canal…" : "Preparando vídeo HD…");
@@ -756,8 +845,9 @@ public final class TvActivity extends Activity {
         stream.isEmpty() ? obj("episode", action.optInt("episode", 1), "quality", "720")
                          : obj("access", privateAccess),
         r -> {
-          if (generation != epoch) return;
-          busy = false;
+          if (epoch != tuneEpoch) return;
+          previewPending = false;
+          if (!preview) busy = false;
           if (r.optInt("_status") == 403 && !stream.isEmpty()) {
             leavePrivate();
             toast("Vuelve a verificar el PIN");
@@ -770,10 +860,13 @@ public final class TvActivity extends Activity {
           }
           String path = r.optString("hlsH264");
           if (!path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8")) {
+            if (action.optBoolean("guide")) put(state,"manual",true);
             toast(live ? "Canal temporalmente no disponible" : "No se pudo iniciar el vídeo.");
             return;
           }
+          if (player != null) release();
           playing = action;
+          video.setUseController(!action.optBoolean("guide"));
           DefaultHttpDataSource.Factory http =
               new DefaultHttpDataSource.Factory()
                   .setDefaultRequestProperties(
@@ -795,7 +888,9 @@ public final class TvActivity extends Activity {
               });
           video.setPlayer(player);
           video.setVisibility(View.VISIBLE);
-          hidePage();
+          if (preview) showGuide();
+          else if (isChannel()) fullChannel();
+          else hidePage();
           applyPreferences();
           MediaItem media = MediaItem.fromUri(HOST + path);
           if (live) player.setMediaItem(media);
@@ -832,6 +927,11 @@ public final class TvActivity extends Activity {
   }
 
   void release() {
+    tuneEpoch++;
+    previewPending = false;
+    browsing = false;
+    hideBanner.run();
+    video.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
     video.setPlayer(null);
     video.setVisibility(View.GONE);
     if (player != null) player.release();
@@ -840,6 +940,7 @@ public final class TvActivity extends Activity {
   }
 
   void stopVideo() {
+    if (isChannel() && !overlay) put(state,"manual",true);
     report();
     restore();
     release();
@@ -853,7 +954,7 @@ public final class TvActivity extends Activity {
     int code = event.getKeyCode();
     boolean ok = code == 23 || code == 66 || code == 160;
     if (event.getAction() == KeyEvent.ACTION_UP) {
-      if (player != null && !overlay) return super.dispatchKeyEvent(event);
+      if (player != null && !overlay && !browsing) return super.dispatchKeyEvent(event);
       return true;
     }
     if (event.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event);
@@ -867,7 +968,17 @@ public final class TvActivity extends Activity {
       return true;
     }
     if (busy) return true;
-    if (player != null && !overlay) {
+    if (isChannel() && !overlay && !browsing && code != 82) {
+      if (ok || code == 21 || code == 19 || code == 20 || code == 166 || code == 167) {
+        browsing = true;
+        hideBanner.run();
+        fromFull = true;
+        navigate(obj("page","0302","origin","0201"), "go");
+      } else fullChannel();
+      return true;
+    }
+    if (player != null && !overlay && !browsing) {
+      hideBanner.run();
       if (code == 82 || code == 20) {
         player.pause();
         beforeVideo = new Entry(state, focus);
@@ -895,6 +1006,11 @@ public final class TvActivity extends Activity {
       return true;
     }
     if (code == 82) {
+      JSONObject selected = actions.get(focus);
+      if (selected != null && selected.has("favorite")) {
+        execute(selected.optJSONObject("favorite"));
+        return true;
+      }
       if (overlay) { resumeVideo(); return true; }
       if (!privateAccess.isEmpty()) { leavePrivate(); return true; }
       navigate(obj("page", "0801"), "go");
@@ -933,6 +1049,7 @@ public final class TvActivity extends Activity {
   protected void onStart() {
     super.onStart();
     ui.post(pulse);
+    if (isChannel() && !overlay) player.play();
   }
 
   @Override
@@ -949,6 +1066,7 @@ public final class TvActivity extends Activity {
   @Override
   protected void onDestroy() {
     generation++;
+    tuneEpoch++;
     ui.removeCallbacksAndMessages(null);
     release();
     io.shutdownNow();

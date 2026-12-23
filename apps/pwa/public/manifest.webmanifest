@@ -5,6 +5,11 @@
   "lang": "es",
   "start_url": "/",
   "scope": "/",
+  "id": "/",
+  "launch_handler": { "client_mode": "navigate-existing" },
+  "related_applications": [
+    { "platform": "webapp", "url": "https://ogcorps.com/manifest.webmanifest", "id": "https://ogcorps.com/" }
+  ],
   "display": "standalone",
   "theme_color": "#09090b",
   "background_color": "#09090b",

@@ -1,3 +1,4 @@
+import Install from './Install'
 import AccountLink from './AccountLink'
 import { enrich } from './catalog'
 import { Select } from './Select'
@@ -60,6 +61,7 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
           <Logo />
           <nav aria-label="Principal">{links}</nav>
           <div className="tools">
+            <Install />
             <a href="#/buscar" className="icon" aria-label="Buscar">
               <Icon name="magnifying-glass" size={26} />
             </a>
@@ -96,6 +98,11 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
               <strong>Nuevas incorporaciones</strong>Superman, Mickey 17 y cinco
               títulos más en el catálogo.
             </span>
+            <Icon name="caret-right" />
+          </a>
+          <a className="news" href="#/avisos" onClick={() => set(false)}>
+            <Icon name="bell" size={31} />
+            <span><strong>Avisos de cuenta</strong>Ver los mensajes de tu suscripción.</span>
             <Icon name="caret-right" />
           </a>
           <a className="news" href="#/cuenta" onClick={() => set(false)}>
@@ -291,7 +298,7 @@ export default function App() {
   const [, route, slug, episode] = path.split('?')[0].split('/')
   const [settings, configure] = useLocal<Settings>('profile', defaults),
     [list, setList] = useState<Item[]>([]),
-    [favorites, setFavorites] = useLocal<string[]>('channels', []),
+    [favorites, setFavorites] = useState<string[]>([]),
     [history, setHistory] = useState<Progress[]>([])
   const [message, show] = useState(''),
     timer = useRef(0)
@@ -352,6 +359,7 @@ export default function App() {
           {
             buscar: 'Buscar',
             cuenta: 'Mi cuenta',
+            pago: 'Revisar pago', planes: 'Planes', ajustes: 'Preferencias de TV', avisos: 'Avisos', pedidos: 'Pedidos',
             marca: 'Marca',
             titulo: 'Detalles',
             ver: 'Reproductor',
@@ -435,12 +443,39 @@ export default function App() {
     )
     toast(found ? 'Eliminado de Mi lista' : 'Añadido a Mi lista')
   }
-  function favorite(key: string) {
-    const found = favorites.includes(key)
-    setFavorites(
-      found ? favorites.filter((k) => k !== key) : [key, ...favorites],
-    )
-    toast(found ? 'Canal eliminado de favoritos' : 'Canal guardado')
+  useEffect(() => {
+    if (route !== 'tv') return
+    let active: AbortController | undefined
+    const sync = async () => {
+      active?.abort()
+      const ac = active = new AbortController()
+      if (document.hidden) return
+      try {
+        const r = await fetch('/api/v1/tv/favorites', {cache:'no-store', signal:ac.signal})
+        const data = r.ok ? await r.json() : null
+        if (!ac.signal.aborted) setFavorites(data?.channels || [])
+      } catch { /* A temporary outage should not interrupt playback. */ }
+    }
+    sync()
+    window.addEventListener('accountchange',sync)
+    document.addEventListener('visibilitychange',sync)
+    return () => {
+      active?.abort()
+      window.removeEventListener('accountchange',sync)
+      document.removeEventListener('visibilitychange',sync)
+    }
+  },[route])
+  async function favorite(key: string) {
+    const present = !favorites.includes(key)
+    try {
+      const result = await fetch('/api/v1/tv/favorites', {
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({code:key,present})
+      })
+      if (!result.ok) throw Error()
+      setFavorites(old => present ? [key,...old.filter(k=>k!==key)] : old.filter(k=>k!==key))
+      toast(present ? 'Canal guardado en tu cuenta' : 'Canal eliminado de favoritos')
+    } catch { toast('No se pudo guardar el cambio en tu cuenta.') }
   }
   function track(p: Progress | null) {
     if (p)
@@ -483,13 +518,15 @@ export default function App() {
                 />
               </AccountLink>
             ) : [
-                'cuenta',
+                'cuenta', 'planes', 'pago', 'ajustes', 'avisos', 'pedidos',
                 'vincular',
                 'acceso',
                 'registro',
                 'escanear',
               ].includes(route) ? (
               <AccountLink
+                section={route}
+                plan={slug}
                 code={route === 'vincular' ? slug : undefined}
                 register={route === 'registro'}
                 scan={route === 'escanear'}

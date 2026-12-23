@@ -265,6 +265,13 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
   const [q, search] = useState(''),
     [fav, setFav] = useState(favoritesOnly),
     [only, setOnly] = useState('')
+  const [legacy, setLegacy] = useState<string[]>(() => {
+    try {
+      const old = JSON.parse(localStorage.getItem('xs.1.channels') || '[]')
+      return Array.isArray(old) ? old.filter(c => typeof c === 'string') : []
+    } catch { return [] }
+  })
+  const [importing, setImporting] = useState(false)
   const [channels, setChannels] = useState<Station[]>([]),
     [selected, set] = useState<Station | null>(null)
   const [error, fail] = useState(''),
@@ -301,6 +308,24 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
     return () => ac.abort()
   }, [attempt])
   const playable = useMemo(() => channels.filter(playableStation), [channels])
+  async function importFavorites() {
+    setImporting(true)
+    try {
+      const keys = new Set(channels.map(c => c.channelCode))
+      for (const code of legacy) {
+        if (!keys.has(code) || favorites.includes(code)) continue
+        const r = await fetch('/api/v1/tv/favorites',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({code,present:true})})
+        if (!r.ok) throw Error()
+      }
+      localStorage.removeItem('xs.1.channels')
+      setLegacy([])
+    } catch { fail('No se pudo completar la importación. Vuelve a intentarlo en un minuto.') }
+    finally {
+      window.dispatchEvent(new Event('accountchange'))
+      setImporting(false)
+    }
+  }
   const current = playable.find((c) => encodeURIComponent(c.channelCode) === channelId)
   const visible = useMemo(
     () =>
@@ -328,6 +353,10 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
           Este canal no tiene una señal disponible.
         </div>
       )}
+      {legacy.length > 0 && fav && channels.length > 0 && <div className="notice">
+        <span>Hay favoritos de TV guardados en este navegador.</span>
+        <button disabled={importing} onClick={importFavorites}>{importing ? 'Importando…' : 'Añadir a mi cuenta'}</button>
+      </div>}
       <div className="liveHead">
         {current ? <h2>Guía de canales</h2> : <h1>TV en vivo</h1>}
         {playable.length < channels.length && (

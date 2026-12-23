@@ -68,6 +68,45 @@ async def guide(app, private, offset, size, query=""):
     return {"total": len(items), "items": items[offset:offset + size]}
 
 
+class Favorite(BaseModel):
+    code: str = Field(min_length=1, max_length=256)
+    present: bool
+
+
+def active_viewer(request):
+    viewer = account_context(request, require_plan=True)
+    if not viewer:
+        raise HTTPException(401, "Inicia sesión con una suscripción activa")
+    return viewer["user_id"]
+
+
+@router.get("/favorites")
+async def favorites(request: Request):
+    uid = active_viewer(request)
+    app = request.app.state
+    guide = await channels(app)
+    with app.store.db() as db:
+        rows = db.execute("SELECT channel FROM live_shelf WHERE user_id=? AND favorite=1", (uid,))
+        return no_store({"channels": [guide[key]["channelCode"] for key, in rows
+                                      if key in guide and not guide[key]["restricted"]]})
+
+
+@router.post("/favorites")
+async def set_favorite(data: Favorite, request: Request):
+    uid = active_viewer(request)
+    limit(request, "channel-favorite", 60)
+    app = request.app.state
+    key = digest(data.code)
+    item = (await channels(app)).get(key)
+    if not item or item["restricted"]:
+        raise HTTPException(404, "Canal no disponible")
+    with app.store.db() as db:
+        db.execute("""INSERT INTO live_shelf(user_id,channel,favorite) VALUES(?,?,?)
+                      ON CONFLICT(user_id,channel) DO UPDATE SET favorite=excluded.favorite""",
+                   (uid, key, data.present))
+    return no_store({"present": data.present})
+
+
 class Access(BaseModel):
     access: str = Field(default="", max_length=64)
 
@@ -117,5 +156,10 @@ async def start(kind: str, key: str, data: Access, request: Request):
     result = await origin(app, path, "POST")
     if live and result.get("sessionId") != "live_" + item["channelCode"].strip():
         raise HTTPException(502, "El canal no corresponde con la sesión")
+    if live and not private:
+        with app.store.db() as db:
+            db.execute("""INSERT INTO live_shelf(user_id,channel,watched) VALUES(?,?,?)
+                          ON CONFLICT(user_id,channel) DO UPDATE SET watched=excluded.watched""",
+                       (user["user_id"], key, time.time_ns()))
     return no_store(issue_grant(request, result, user, web_session, live=live,
                                 private=digest(data.access) if private else None))

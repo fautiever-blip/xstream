@@ -27,6 +27,9 @@ sub init()
     m.privateAccess = ""
     m.privacyTimer = m.top.findNode("privacyTimer")
     m.privacyTimer.observeField("fire","privateTimeout")
+    m.browsing = false
+    m.previewPending = false
+    m.fromFull = false
     m.videoMode = false
     m.overlay = false
     m.video.observeField("state","videoChanged")
@@ -268,7 +271,13 @@ sub loadView()
     m.busy = true
     body = {}
     body.append(m.state)
-    body.client = 5
+    body.client = 6
+    isGuide = m.state.page="0201" or m.state.page="0302" or m.state.page="0303"
+    if isGuide
+        if isChannel() then body.tuned=m.playing.item
+    else if not m.overlay and (m.browsing or m.previewPending)
+        stopChannel()
+    end if
     if m.state.page="1201" or m.state.page="1202"
         body.access = m.privateAccess
         m.privacyTimer.control = "stop"
@@ -320,7 +329,7 @@ sub loaded(event)
             uri = n[5]
             mode = "scaleToFit"
             if left(uri,8) = "https://"
-                mode = "scaleToZoom"
+                if h>80 then mode = "scaleToZoom"
             else if left(uri,1) = "/"
                 uri = m.origin + uri
             else
@@ -343,6 +352,14 @@ sub loaded(event)
     if m.view.shift = 210 then m.scroll.clippingRect = [423,191,1410,889]
     refreshLabels()
     drawFocus()
+    if m.view.liveGuide=true
+        if not m.view.linked and isChannel() then stopChannel()
+        if isChannel()
+            showGuide()
+        else if not m.previewPending and m.view.preview<>invalid
+            startVideo(m.view.preview,true)
+        end if
+    end if
 end sub
 
 function colorString(value) as String
@@ -396,6 +413,13 @@ sub navigate(act)
 end sub
 
 function previous() as Boolean
+    if m.browsing and m.fromFull and isChannel() and m.stack.count()>0
+        prev=m.stack.pop()
+        m.state=prev.state
+        m.focus=prev.focus
+        fullChannel()
+        return true
+    end if
     if m.overlay and m.stack.count() = m.videoDepth
         resumeVideo()
         return true
@@ -512,11 +536,66 @@ sub saved(event)
     end if
 end sub
 
-sub startVideo(act)
+function isChannel() as Boolean
+    if m.playing=invalid or not m.videoMode then return false
+    return m.playing.guide=true
+end function
+
+sub stopChannel()
+    if m.reqs.play<>invalid
+        m.reqs.play.unobserveField("result")
+        m.reqs.play=invalid
+    end if
+    m.previewPending=false
+    m.browsing=false
+    m.fromFull=false
+    m.videoMode=false
+    m.video.control="stop"
+    m.video.visible=false
+    m.video.translation=[0,0]
+    m.video.width=1920
+    m.video.height=1080
+    m.transport.visible=false
+    m.tick.control="stop"
+    m.playing=invalid
+end sub
+
+sub showGuide()
+    m.browsing=true
+    m.transport.visible=false
+    m.page.visible=true
+    m.outline.visible=true
+    m.top.setFocus(true)
+    a=m.view.window
+    if a=invalid then return
+    m.video.translation=[a[0],a[1]]
+    m.video.width=a[2]
+    m.video.height=a[3]
+end sub
+
+sub fullChannel()
+    m.browsing=false
+    m.fromFull=false
+    m.video.translation=[0,0]
+    m.video.width=1920
+    m.video.height=1080
+    m.page.visible=false
+    m.outline.visible=false
+    drawTransport()
+end sub
+
+sub startVideo(act,preview=false)
     if m.key = ""
         linkRoku()
         return
     end if
+    if isChannel()
+        if m.playing.item=act.item
+            fullChannel()
+            return
+        end if
+    end if
+    if m.browsing or m.previewPending then stopChannel()
     if m.overlay
         progress()
         restoreDetail()
@@ -526,7 +605,8 @@ sub startVideo(act)
         m.tick.control = "stop"
     end if
     m.playing = act
-    m.busy = true
+    m.previewPending=preview
+    if not preview then m.busy = true
     m.isLive = text(act.stream)="live"
     if m.isLive
         toast("Conectando con el canal…")
@@ -542,7 +622,9 @@ end sub
 
 sub playLoaded(event)
     m.reqs.play = invalid
-    m.busy = false
+    preview=m.previewPending
+    m.previewPending=false
+    if not preview then m.busy = false
     r = event.getData()
     if m.playing = invalid then return
     if r.status=403 and text(m.playing.stream)<>""
@@ -585,13 +667,26 @@ sub playLoaded(event)
     m.video.control = "play"
     m.pick = 1
     m.tick.control = "start"
-    drawTransport()
+    if preview
+        showGuide()
+    else if isChannel()
+        fullChannel()
+    else
+        drawTransport()
+    end if
 end sub
 
 sub videoChanged()
     if not m.videoMode then return
     if m.video.state = "finished" or m.video.state = "error"
         failed = m.video.state = "error"
+        if isChannel()
+            stopChannel()
+            m.page.visible=true
+            m.outline.visible=true
+            toast("Señal interrumpida. Elige otro canal o pulsa OK para reintentar.")
+            return
+        end if
         closeVideo()
         if failed then toast("No se pudo reproducir este título. Intenta de nuevo.")
     else if m.video.state = "playing" or m.video.state = "paused"
@@ -698,7 +793,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         if key="OK" and m.link=invalid and m.reqs.newLink=invalid then linkRoku()
         return true
     end if
-    if m.videoMode and not m.overlay then return videoKey(key)
+    if m.videoMode and not m.overlay and not m.browsing then return videoKey(key)
     if m.busy
         if key="back" and m.reqs.play<>invalid
             m.playing = invalid
@@ -715,6 +810,10 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     end if
     if key="back" then return previous()
     if key="options"
+        if m.buttons<>invalid and m.buttons[m.focus]<>invalid and m.buttons[m.focus].favorite<>invalid
+            execute(m.buttons[m.focus].favorite)
+            return true
+        end if
         if m.overlay
             resumeVideo()
             return true
@@ -765,6 +864,19 @@ sub drawTransport()
     clear(m.transport)
     m.transport.visible = true
     m.timeout = 6
+    if isChannel()
+        shape(m.transport,0,824,1920,256,"0x09090BED")
+        shape(m.transport,118,861,146,48,"0xD60836FF")
+        label(m.transport,"EN VIVO",137,870,135,39,24,"DMSans-Bold")
+        label(m.transport,m.playing.number.toStr()+"   "+m.playing.name,300,857,1370,74,40,"Sora-Bold")
+        dt=CreateObject("roDateTime")
+        dt.toLocalTime()
+        stamp=right("0"+dt.getHours().toStr(),2)+":"+right("0"+dt.getMinutes().toStr(),2)
+        label(m.transport,stamp,1650,867,188,56,32,"DMSans-Bold")
+        image(m.transport,"pkg:/images/television-simple.png",118,949,42,42,"scaleToFit")
+        label(m.transport,"OK   Guía de canales          *   Idioma          Atrás   Volver",182,950,1510,62,28,"DMSans-Medium")
+        return
+    end if
     image(m.transport,"pkg:/images/gradient.png",0,370,1920,710,"scaleToFill")
     label(m.transport,m.playing.name,192,653,1536,74,54,"Sora-Bold")
     if m.isLive
@@ -819,6 +931,22 @@ sub tickPlayer()
 end sub
 
 function videoKey(key) as Boolean
+    if isChannel()
+        if key="back"
+            showGuide()
+            loadView()
+        else if key="options"
+            optionsVideo("0409")
+        else if key="OK" or key="left" or key="up" or key="down"
+            m.browsing=true
+            m.fromFull=true
+            m.transport.visible=false
+            navigate({op:"go",state:{page:"0302",origin:"0201"}})
+        else
+            drawTransport()
+        end if
+        return true
+    end if
     if key="back"
         closeVideo()
         return true

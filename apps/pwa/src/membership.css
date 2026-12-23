@@ -1,0 +1,449 @@
+.installApp,
+.memberBack,
+.memberTitle,
+.plansGrid article > div,
+.planSummary > div,
+.payAccount,
+.walletPreview,
+.accountShortcuts a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.installApp {
+  font-size: 14px;
+  font-weight: 700;
+  min-height: 40px;
+  gap: 7px;
+  padding: 0 14px;
+  background: #ffffff0d;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  margin-right: 8px;
+}
+.installApp:hover,
+.payMethods button:hover,
+.accountShortcuts a:hover {
+  background: #ffffff1c;
+}
+.installHelp {
+  display: grid;
+  gap: 20px;
+  line-height: 1.7;
+}
+.installHelp ol {
+  padding-left: 20px;
+  margin: 0;
+}
+.installHelp li + li {
+  margin-top: 12px;
+}
+.installHelp img {
+  border-radius: 16px;
+}
+.accountShortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.accountShortcuts a {
+  border-radius: 12px;
+  color: var(--fg);
+  padding: 15px 12px;
+  background: #ffffff08;
+  font-size: 14px;
+}
+.accountShortcuts svg,
+.memberBack svg,
+.plansGrid article > div:first-child,
+.planSummary > div:first-child {
+  color: var(--red);
+}
+.member {
+  max-width: 1210px;
+  margin: auto;
+  padding-top: calc(var(--bar) + 36px);
+  padding-bottom: 72px;
+}
+.memberBack {
+  color: var(--muted);
+  font-weight: 650;
+  min-height: 44px;
+  width: fit-content;
+  margin-bottom: 14px;
+}
+.memberTitle {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.member h1 {
+  font: 700 clamp(32px, 4vw, 54px)/1.16 var(--title);
+  letter-spacing: -0.055em;
+}
+.member h2 {
+  font: 650 23px/1.25 var(--title);
+  letter-spacing: -0.035em;
+}
+.member p,
+.member small {
+  color: var(--muted);
+}
+.member > p {
+  font-size: 17px;
+  margin: 14px 0;
+}
+.demoChip,
+.plansGrid b {
+  color: #ff9bb0;
+  background: #3d101d;
+  border-radius: 30px;
+  padding: 7px 14px;
+  font-weight: 700;
+  font-size: 13px;
+}
+.plansGrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+  margin: 36px 0;
+}
+.plansGrid article,
+.billing,
+.checkout aside,
+.accountSettings article {
+  border-radius: 22px;
+  background: var(--panel);
+  border: 1px solid #ffffff14;
+  padding: clamp(20px, 2.4vw, 36px);
+}
+.plansGrid article {
+  display: grid;
+  gap: 18px;
+}
+.plansGrid .myPlan {
+  background: linear-gradient(160deg, #421222, var(--panel) 56%);
+  border-color: #ff365d9e;
+}
+.plansGrid article h2,
+.planSummary h2 {
+  font-size: clamp(28px, 3vw, 40px);
+}
+.plansGrid strong {
+  font-size: 23px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.plansGrid small {
+  font-size: 15px;
+}
+.plansGrid a,
+.accountSettings .btn {
+  margin-top: 15px;
+}
+.checkout {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(340px, 0.85fr) minmax(0, 1.4fr);
+  gap: 24px;
+  margin-top: 28px;
+}
+.checkout aside {
+  position: sticky;
+  top: calc(var(--bar) + 14px);
+  overflow: hidden;
+  padding: 0;
+}
+.planSummary {
+  background:
+    radial-gradient(ellipse at 100% 0%, #81143288, transparent 74%),
+    linear-gradient(145deg, #30121d, #160f16);
+  padding: 30px;
+  position: relative;
+  isolation: isolate;
+}
+.planSummary:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: url(/symbol.svg) right -38px top -15px / 185px no-repeat;
+  opacity: 0.13;
+  z-index: -1;
+}
+.planSummary > div:first-child {
+  font-size: 12px;
+  letter-spacing: 0.09em;
+  font-weight: 800;
+  color: #ff92ab;
+}
+.planSummary h2 {
+  margin: 25px 0 7px;
+}
+.planCost {
+  border-top: 1px solid var(--line);
+  padding-top: 22px;
+  margin-top: 26px;
+  justify-content: space-between;
+}
+.planCost strong {
+  font: 650 clamp(20px, 1.9vw, 26px) var(--title);
+  letter-spacing: -0.05em;
+}
+.payAccount {
+  padding: 24px 26px;
+  gap: 14px;
+}
+.payAccount div {
+  flex: 1;
+  min-width: 0;
+}
+.payAccount strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.payAccount button,
+.sampleData {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ff7693;
+  min-height: 44px;
+}
+.billing p,
+.accountSettings article p {
+  margin-top: 8px;
+  font-size: 15px;
+}
+.billing h2:not(:first-child) {
+  border-top: 1px solid var(--line);
+  margin-top: 26px;
+  padding-top: 26px;
+}
+.payMethods {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+  margin: 20px 0;
+}
+.payMethods button {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 82px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 650;
+  background: #ffffff04;
+}
+.payMethods button[aria-pressed='true'] {
+  background: #370e1b;
+  border-color: var(--red);
+  box-shadow: inset 0 0 0 1px var(--red);
+}
+.payMethods img,
+.walletPreview img,
+.cardDigits img {
+  width: 44px;
+  height: 29px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: white;
+}
+.payMethods button:last-child img {
+  background: none;
+}
+.walletPreview {
+  padding: 18px;
+  background: #101014;
+  border-radius: 12px;
+  gap: 18px;
+}
+.walletPreview img {
+  width: 64px;
+  height: 42px;
+}
+.billFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px 18px;
+  margin-top: 18px;
+}
+.billFields label {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.billFields input,
+.billFields select {
+  border-radius: 11px;
+  height: 51px;
+  background: #101014;
+  border: 1px solid var(--line);
+  padding: 0 14px;
+  color: var(--fg);
+  width: 100%;
+  font-size: 16px;
+  min-width: 0;
+}
+.billFields input::placeholder {
+  color: #9999a9;
+  font-weight: 450;
+}
+.fullField {
+  grid-column: 1/-1;
+}
+.cardDigits {
+  position: relative;
+}
+.cardDigits > span {
+  display: flex;
+  position: absolute;
+  inset: 0 14px 0 auto;
+  gap: 5px;
+  align-items: center;
+}
+.cardDigits img {
+  width: 34px;
+  height: 23px;
+}
+.cardDigits input {
+  padding-right: 125px;
+}
+.sampleData {
+  margin: 8px 0 14px;
+}
+.billing > .btn {
+  width: 100%;
+  min-height: 54px;
+}
+.accountSettings {
+  max-width: 826px;
+}
+.accountSettings article {
+  margin-top: 22px;
+}
+.accountSettings article > svg {
+  color: var(--red);
+  margin-bottom: 15px;
+}
+.settingMessage {
+  position: sticky;
+  top: var(--bar);
+  padding: 14px;
+  background: #370e1b;
+  border-radius: 10px;
+  margin-top: 14px;
+}
+@media (max-width: 1050px) {
+  .plansGrid {
+    gap: 12px;
+  }
+  .checkout {
+    grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.4fr);
+    gap: 16px;
+  }
+  .planSummary,
+  .payAccount {
+    padding: 20px;
+  }
+  .payMethods {
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .payMethods button {
+    grid-column: span 2;
+  }
+  .payMethods button:nth-last-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .installApp {
+    padding: 0 9px;
+    margin-right: 0;
+  }
+}
+@media (max-width: 840px) {
+  .checkout,
+  .plansGrid {
+    grid-template-columns: 1fr;
+  }
+  .checkout aside {
+    position: static;
+  }
+  .plansGrid article {
+    gap: 12px;
+  }
+  .member {
+    max-width: 600px;
+    padding-top: calc(var(--bar) + 12px);
+  }
+  .memberTitle {
+    gap: 10px;
+  }
+  .memberBack {
+    margin-bottom: 8px;
+  }
+  .checkout {
+    margin-top: 20px;
+  }
+  .planSummary h2,
+  .planCost {
+    margin-top: 13px;
+  }
+  .planCost {
+    padding-top: 13px;
+  }
+  .payAccount {
+    padding: 12px 20px;
+  }
+  .billFields {
+    gap: 14px 10px;
+  }
+  .member h2 {
+    font-size: 21px;
+  }
+  .planSummary h2,
+  .plansGrid h2 {
+    font-size: 29px;
+  }
+  .cardDigits input {
+    padding: 0 98px 0 10px;
+    font-size: 14px;
+  }
+  .cardDigits img {
+    width: 25px;
+    height: 17px;
+  }
+  .cardDigits > span {
+    right: 10px;
+    gap: 3px;
+  }
+}
+@media (max-width: 520px) {
+  .billing .billFields:last-of-type label:nth-child(-n + 2),
+  .billing .billFields:last-of-type label:nth-child(6) {
+    grid-column: 1/-1;
+  }
+  .accountSettings .billFields {
+    grid-template-columns: 1fr;
+  }
+  .installApp {
+    font-size: 12px;
+    gap: 4px;
+    min-height: 36px;
+  }
+  .installApp svg {
+    width: 16px;
+  }
+}
+@media (max-width: 370px), (min-width: 841px) and (max-width: 1120px) {
+  .installApp span {
+    display: none;
+  }
+  .installApp {
+    min-width: 38px;
+    justify-content: center;
+  }
+}

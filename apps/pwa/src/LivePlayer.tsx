@@ -6,9 +6,13 @@ import { Select } from './Select'
 import { type Station, resolveSignal, stationLink } from './live'
 import { Empty, Loader, Icon, useApp } from './ui'
 
-function Broadcast({ station }: { station: Station }) {
+function Broadcast({ station, alternate }: { station: Station; alternate?: Station }) {
   const media = useRef<HTMLVideoElement>(null)
   const engine = useRef<Hls | null>(null)
+  const retries = useRef(0)
+  useEffect(() => {
+    retries.current = 0
+  }, [station])
   const [attempt, retry] = useState(0),
     [error, fail] = useState<Error | null>(null),
     [busy, wait] = useState(true)
@@ -19,6 +23,8 @@ function Broadcast({ station }: { station: Station }) {
     const video = media.current!
     const ac = new AbortController()
     let active = true
+    let reconnect = 0
+    let healthy = 0
     wait(true)
     fail(null)
     choose('auto')
@@ -27,6 +33,7 @@ function Broadcast({ station }: { station: Station }) {
     function failed(reason: unknown = 'tiempo de espera') {
       if (!active || ac.signal.aborted) return
       window.clearTimeout(deadline)
+      window.clearTimeout(healthy)
       ac.abort()
       if (import.meta.env.DEV)
         console.warn(
@@ -34,17 +41,27 @@ function Broadcast({ station }: { station: Station }) {
           engine.current ? 'MSE' : 'native',
           typeof reason === 'string' ? reason : video.error?.code || 'error de vídeo',
         )
+      engine.current?.stopLoad()
+      video.pause()
+      if (
+        !(reason instanceof AccessError) &&
+        retries.current < (alternate ? 1 : 2) &&
+        navigator.onLine
+      ) {
+        wait(true)
+        reconnect = window.setTimeout(() => retry((n) => n + 1), 1500 * ++retries.current)
+        return
+      }
       wait(false)
       fail(
         reason instanceof AccessError
           ? reason
           : new Error('Esta señal no está disponible ahora. Reintenta o elige otro canal.'),
       )
-      engine.current?.stopLoad()
-      video.pause()
     }
     let deadline = window.setTimeout(failed, 95000)
     function ready() {
+      if (ac.signal.aborted) return
       window.clearTimeout(deadline)
       wait(false)
       video.play().catch(() => {
@@ -61,11 +78,17 @@ function Broadcast({ station }: { station: Station }) {
       delayed(edge() - video.currentTime > 12 || video.paused)
     }
     function stalled() {
+      if (ac.signal.aborted) return
+      window.clearTimeout(healthy)
       window.clearTimeout(deadline)
       deadline = window.setTimeout(failed, 25000)
     }
     function playing() {
       window.clearTimeout(deadline)
+      window.clearTimeout(healthy)
+      healthy = window.setTimeout(() => {
+        retries.current = 0
+      }, 60000)
       progress()
     }
     async function connect() {
@@ -73,7 +96,7 @@ function Broadcast({ station }: { station: Station }) {
       if (!active || ac.signal.aborted) return
       if (!url) return failed()
       stalled()
-      const player = await createEngine(video, ac.signal)
+      const player = await createEngine(video, ac.signal, true)
       if (!active || ac.signal.aborted) return
       if (!player) {
         video.src = url
@@ -88,7 +111,9 @@ function Broadcast({ station }: { station: Station }) {
         const options: Record<string, string> = {}
         if (data.levels.length < 2) return
         data.levels.forEach((level, index) => {
-          const value = level.height ? level.height + 'p' : Math.round(level.bitrate / 1000) + ' kb/s'
+          const value = level.height
+            ? level.height + 'p'
+            : Math.round(level.bitrate / 1000) + ' kb/s'
           if (!Object.values(options).includes(value)) options['level' + index] = value
         })
         setLevels(options)
@@ -98,6 +123,7 @@ function Broadcast({ station }: { station: Station }) {
     }
     video.addEventListener('loadeddata', ready, { once: true })
     video.addEventListener('error', failed)
+    video.addEventListener('ended', failed)
     video.addEventListener('pause', progress)
     video.addEventListener('timeupdate', progress)
     video.addEventListener('waiting', stalled)
@@ -108,6 +134,9 @@ function Broadcast({ station }: { station: Station }) {
       ac.abort()
       window.clearTimeout(deadline)
       video.removeEventListener('loadeddata', ready)
+      window.clearTimeout(healthy)
+      window.clearTimeout(reconnect)
+      video.removeEventListener('ended', failed)
       video.removeEventListener('error', failed)
       video.removeEventListener('pause', progress)
       video.removeEventListener('timeupdate', progress)
@@ -132,14 +161,31 @@ function Broadcast({ station }: { station: Station }) {
     <div className="player">
       <div className="video">
         <video ref={media} aria-label={station.name} controls playsInline />
-        {busy && <Loader label="Conectando con el canal" />}
+        {busy && (
+          <Loader
+            label={retries.current ? 'Reconectando con el directo' : 'Conectando con el canal'}
+          />
+        )}
         {error && (
           <Empty icon="warning-circle" label={error.message}>
-            <button className="btn primary" onClick={() => retry(attempt + 1)}>
+            <button
+              className="btn primary"
+              onClick={() => {
+                retries.current = 0
+                retry(attempt + 1)
+              }}
+            >
               Reintentar
             </button>
+            {alternate && !(error instanceof AccessError) && (
+              <a className="btn secondary" href={stationLink(alternate.channelCode)}>
+                Probar {alternate.name}
+              </a>
+            )}
             {error instanceof AccessError && (
-              <a className="btn secondary" href="#/acceso">Mi cuenta</a>
+              <a className="btn secondary" href="#/acceso">
+                Mi cuenta
+              </a>
             )}
           </Empty>
         )}
@@ -152,7 +198,8 @@ function Broadcast({ station }: { station: Station }) {
           options={{ auto: 'Automática', ...levels }}
           value={chosen}
           set={(key) => {
-            if (engine.current) engine.current.currentLevel = key === 'auto' ? -1 : Number(key.slice(5))
+            if (engine.current)
+              engine.current.currentLevel = key === 'auto' ? -1 : Number(key.slice(5))
             choose(key)
           }}
         />
@@ -166,6 +213,12 @@ function Broadcast({ station }: { station: Station }) {
 }
 
 export function LivePlayer({ station, stations }: { station: Station; stations: Station[] }) {
+  const baseName = (s: Station) =>
+    s.name
+      .trim()
+      .toUpperCase()
+      .replace(/\s+(FHD|HD|SD|4K|UHD)$/, '')
+  const alternate = stations.find((s) => s !== station && baseName(s) === baseName(station))
   const { favorites, favorite } = useApp(),
     saved = favorites.includes(station.channelCode)
   return (
@@ -175,7 +228,7 @@ export function LivePlayer({ station, stations }: { station: Station; stations: 
         Volver a la guía
       </a>
       <div className="watchLayout">
-        <Broadcast station={station} key={station.channelCode} />
+        <Broadcast station={station} alternate={alternate} key={station.channelCode} />
         <div className="info watching">
           <span className="signal">
             {station.preview ? 'Señal pública · Prueba local' : 'TV en vivo'}

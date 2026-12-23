@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import library, tv_media
-from .accounts import hash_password, limit, no_store
+from .accounts import account_context, hash_password, limit, no_store
 
 router = APIRouter(prefix="/api/v1/tv")
 WHITE, MUTED, PINK, RED = "FAFAFC", "B6B6C1", "FF365D", "D60836"
@@ -56,7 +56,15 @@ PREFS = [
     ("Estilo", "Blanco", "Amarillo", "Fondo negro"),
     ("Pantalla", "Normal", "16:9", "4:3"),
 ]
+PLANS = [
+    dict(id="individual", name="Individual", price="7.99", quality="HD · 720p", screens=1),
+    dict(id="casa", name="Casa", price="12.99", quality="Full HD · 1080p", screens=2),
+    dict(id="premium", name="Premium", price="16.99", quality="4K · HDR", screens=4),
+]
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_shelf (
+ user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, channel TEXT,
+ favorite INTEGER DEFAULT 0, watched INTEGER DEFAULT 0, PRIMARY KEY(user_id,channel));
 CREATE TABLE IF NOT EXISTS tv_options (
  user_id INTEGER PRIMARY KEY REFERENCES users(id), pin TEXT, prefs TEXT DEFAULT '000000');
 CREATE TABLE IF NOT EXISTS tv_resume (
@@ -72,6 +80,7 @@ class Track(BaseModel):
 
 
 class View(BaseModel):
+    tuned: str = Field(default="", pattern=r"^[a-f0-9]{0,64}$", exclude=True)
     client: int = Field(default=4, exclude=True)
     access: str = Field(default="", max_length=64, exclude=True)
     audio: list[Track] = Field(default_factory=list, max_length=128, exclude=True)
@@ -86,7 +95,7 @@ class View(BaseModel):
 
 
 class Change(BaseModel):
-    kind: Literal["pin", "unlock", "pref", "favorite", "clear", "read", "progress", "feedback"]
+    kind: Literal["channel", "pin", "unlock", "pref", "favorite", "clear", "read", "progress", "feedback"]
     value: str = Field(default="", max_length=400)
     item: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{0,128}$")
     episode: int = Field(default=1, ge=1, le=10000)
@@ -103,10 +112,21 @@ def device(request):
 @router.post("/change")
 def change(data: Change, request: Request):
     user = device(request)
+    if "authorization" not in request.headers and data.kind in ("pin", "pref", "read"):
+        user = account_context(request)
     if not user:
         raise HTTPException(401, "Vincula tu televisor")
     store, uid = request.app.state.store, user["user_id"]
     val = data.value
+    if data.kind == "channel":
+        entry = getattr(request.app.state, "guide", {}).get(val)
+        if not entry or entry["restricted"]:
+            raise HTTPException(404, "Canal no disponible")
+        with store.db() as db:
+            db.execute("""INSERT INTO live_shelf(user_id,channel,favorite) VALUES(?,?,1)
+                          ON CONFLICT(user_id,channel) DO UPDATE SET favorite=1-favorite""", (uid, val))
+            present = db.execute("SELECT favorite FROM live_shelf WHERE user_id=? AND channel=?", (uid,val)).fetchone()[0]
+        return no_store({"message": "Canal favorito" if present else "Eliminado de favoritos"})
     if data.kind in ("pin", "unlock", "pref"):
         limit(
             request, "pref" if data.kind == "pref" else "pin-" + str(uid), 100 if data.kind == "pref" else 8
@@ -169,11 +189,18 @@ def change(data: Change, request: Request):
     return no_store({"message": "Listo"})
 
 
+@router.get("/plans")
+def plans():
+    return no_store({"items": PLANS})
+
+
 @router.get("/share.png")
-def share():
+def share(plan: str = ""):
+    if plan and not any(p["id"] == plan for p in PLANS):
+        raise HTTPException(404, "Plan no disponible")
     origin = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
     buf = io.BytesIO()
-    qrcode.make(origin + "/").save(buf, format="PNG")
+    qrcode.make(origin + ("/#/pago/" + plan if plan else "/")).save(buf, format="PNG")
     return Response(buf.getvalue(), media_type="image/png")
 
 
@@ -498,6 +525,9 @@ class Screen:
                 "name": item.get("name") or "Xstream"}
 
     def guide(self):
+        if self.s.client >= 6 and self.page != "0301":
+            from .tv_live import draw_guide
+            return draw_guide(self)
         if self.page == "0301":
             return self.message("TV en vivo", "Actualiza Xstream TV para reproducir canales en directo.")
         items = self.live.get("items", [])
@@ -909,26 +939,8 @@ class Screen:
                 self.button("row" + str(i), 528, 450 + i * 120, 1200, 87, t, action, ic)
             self.focus = "row0"
         elif base == "0802" and p == "0802":
-            self.label(528, 348, 1152, 69, u["plan"] if u else "Sin sesión", 42, WHITE, DISPLAY)
-            self.label(
-                528,
-                456,
-                1128,
-                105,
-                ("Vigencia   ·   " + (u["expires_on"] or "Sin fecha de vencimiento"))
-                if u
-                else "Conecta una cuenta activa para consultar tu plan.",
-            )
-            self.button(
-                "plan",
-                528,
-                615,
-                576,
-                90,
-                "Consultar con soporte" if u else "Conectar cuenta",
-                go("0815") if u else LINK,
-                "lifebuoy",
-            )
+            from .tv_live import membership
+            membership(self, PLANS)
         elif p in ("0803", "0804", "0805", "0808"):
             self.empty(
                 {
@@ -1066,7 +1078,7 @@ class Screen:
             self.home()
         elif p in ("0601", "0602", "0603", "1002"):
             self.grid()
-        elif p in ("0301", "0302"):
+        elif p in ("0301", "0302", "0303"):
             self.guide()
         elif p in ("1201", "1202"):
             self.private()
@@ -1139,6 +1151,7 @@ class Screen:
             self.message("Sin contenido", "Vuelve al inicio.")
         self.connect()
         return {
+            **getattr(self, "broadcast", {}),
             "nodes": self.nodes,
             "controls": self.controls,
             "focus": self.focus,
@@ -1185,9 +1198,12 @@ async def tv_view(state: View, request: Request):
     live = {}
     user = device(request)
     private = state.page == "1202"
-    if state.page in ("0201", "0302") or (private and tv_media.check_private(app.store, user, state.access)):
+    if state.page in ("0201", "0302", "0303") or (private and tv_media.check_private(app.store, user, state.access)):
         try:
-            live = await tv_media.guide(app, private, state.offset, {"0302": 21, "1202": 18}.get(state.page, 7))
+            if state.client >= 6 and not private:
+                live = await tv_media.guide(app, False, 0, 5000)
+            else:
+                live = await tv_media.guide(app, private, state.offset, {"0302": 21, "1202": 18}.get(state.page, 7))
         except HTTPException:
             pass
 
