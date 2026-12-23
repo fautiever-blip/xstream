@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
-import { AccessError } from './api'
+import { AccessError, SignalUnavailable } from './api'
 import { createEngine } from './hls'
 import { Select } from './Select'
 import { type Station, resolveSignal, stationLink } from './live'
@@ -10,6 +10,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
   const media = useRef<HTMLVideoElement>(null)
   const engine = useRef<Hls | null>(null)
   const retries = useRef(0)
+  const [fallback, setAlternate] = useState(false)
   useEffect(() => {
     retries.current = 0
   }, [station])
@@ -26,6 +27,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
     let reconnect = 0
     let healthy = 0
     wait(true)
+    setAlternate(false)
     fail(null)
     choose('auto')
     setLevels({})
@@ -92,7 +94,12 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
       progress()
     }
     async function connect() {
-      const url = await resolveSignal(station, ac.signal)
+      const url = await resolveSignal(station, ac.signal).catch(async (reason) => {
+        if (!(reason instanceof SignalUnavailable) || !alternate?.channelKey || ac.signal.aborted)
+          throw reason
+        setAlternate(true)
+        return resolveSignal(alternate, ac.signal)
+      })
       if (!active || ac.signal.aborted) return
       if (!url) return failed()
       stalled()
@@ -148,7 +155,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
       video.removeAttribute('src')
       video.load()
     }
-  }, [station, attempt])
+  }, [station, alternate, attempt])
   function live() {
     const video = media.current!
     const end =
@@ -190,6 +197,9 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
           </Empty>
         )}
       </div>
+      {fallback && alternate && !error && <p role="status" className="liveSubstitute">
+        <Icon name="broadcast" size={18}/>{busy ? 'Probando' : 'Señal alternativa'} · {alternate.name}
+      </p>}
       <div className="controls">
         <Select
           caption
@@ -218,7 +228,8 @@ export function LivePlayer({ station, stations }: { station: Station; stations: 
       .trim()
       .toUpperCase()
       .replace(/\s+(FHD|HD|SD|4K|UHD)$/, '')
-  const alternate = stations.find((s) => s !== station && baseName(s) === baseName(station))
+  const alternate = stations.find((s) =>
+    s.channelCode !== station.channelCode && s.name !== station.name && baseName(s) === baseName(station))
   const { favorites, favorite } = useApp(),
     saved = favorites.includes(station.channelCode)
   return (

@@ -65,8 +65,10 @@ function Scanner({ exit }: { exit: () => void }) {
   )
   const [manual, set] = useState('')
   function accept(value: string) {
-    if (value.startsWith(location.origin + '/#/pago/') && /^#\/pago\/(casa|premium|individual)$/.test(value.slice(location.origin.length + 1))) {
-      location.hash = value.slice(location.origin.length + 1)
+    const route = value.startsWith(location.origin + '/') ? value.slice(location.origin.length) : ''
+    const plan = route.match(/^\/(?:suscripcion\.html)?(#\/pago\/(?:casa|premium|individual))$/)
+    if (plan) {
+      location.hash = plan[1]
       return true
     }
     const code = fromQR(value)

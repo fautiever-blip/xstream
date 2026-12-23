@@ -26,6 +26,17 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
   const key = url.pathname === '/' ? '/index.html' : url.pathname
+  if (request.mode === 'navigate' && (key === '/index.html' || key === '/suscripcion.html')) {
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request, { cache: 'no-cache' })
+        if (response.ok) return response
+      } catch { /* Open the last installed shell when offline. */ }
+      const cached = await (await caches.open(cacheId)).match('/index.html')
+      return cached || Response.error()
+    })())
+    return
+  }
   const onDemand = /^\/art\/[a-z0-9-]+\.webp$/i.test(key) ||
     /^\/assets\/hls-[\w-]+\.js$/.test(key)
   if (!assets.has(key) && !onDemand) return

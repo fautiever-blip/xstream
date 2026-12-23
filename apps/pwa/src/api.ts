@@ -110,6 +110,7 @@ type FetchOptions = {
 }
 
 export class AccessError extends Error {}
+export class SignalUnavailable extends Error {}
 
 export async function api<T>(
   path: string,
@@ -135,6 +136,8 @@ export async function api<T>(
       signal: controller.signal,
       cache: post ? 'no-store' : 'default',
     })
+    if (res.status === 503 && path.startsWith('v1/tv/playback/live/'))
+      throw new SignalUnavailable('Esta señal no está disponible.')
     if (res.status === 401)
       throw new AccessError(
         'La sesión caducó. Vuelve a iniciar sesión desde Mi cuenta.',

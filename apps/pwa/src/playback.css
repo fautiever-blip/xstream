@@ -345,3 +345,13 @@
     margin-bottom: 20px;
   }
 }
+
+.liveSubstitute {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--panel);
+  color: var(--muted);
+}
+.liveSubstitute svg {color: var(--red)}

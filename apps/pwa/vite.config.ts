@@ -1,7 +1,8 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { copyFileSync, readFileSync, readdirSync } from 'node:fs'
 const backend = process.env.XSTREAM_PROXY || 'http://127.0.0.1:8081'
 const legacyProxy = Object.fromEntries(
   ['/api/vod','/api/catalog/','/api/health'].map((k) => [k, { target: backend, changeOrigin: true }]),
@@ -15,6 +16,10 @@ const pwa: Plugin = {
   name: 'xstream-offline',
   apply: 'build',
   enforce: 'post',
+  // Existing installations cache / and /index.html. Give TV QR links a fresh entry.
+  writeBundle({ dir }) {
+    if (dir) copyFileSync(resolve(dir, 'index.html'), resolve(dir, 'suscripcion.html'))
+  },
   generateBundle(_, bundle) {
     const template = readFileSync('scripts/sw.js', 'utf8')
     const hash = createHash('sha256').update(template)

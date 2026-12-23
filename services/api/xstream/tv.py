@@ -200,7 +200,7 @@ def share(plan: str = ""):
         raise HTTPException(404, "Plan no disponible")
     origin = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
     buf = io.BytesIO()
-    qrcode.make(origin + ("/#/pago/" + plan if plan else "/")).save(buf, format="PNG")
+    qrcode.make(origin + ("/suscripcion.html#/pago/" + plan if plan else "/")).save(buf, format="PNG")
     return Response(buf.getvalue(), media_type="image/png")
 
 
