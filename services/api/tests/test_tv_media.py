@@ -1,0 +1,130 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from xstream.main import create_app
+from xstream.store import digest
+
+
+class TestCatalog:
+    def get_item(self, key):
+        return None
+
+    def private_page(self, offset, size, hidden):
+        return [{"name": "Prueba privada", "contentId": "private1"}], 1
+
+    def private_title(self, key):
+        return key == "private1"
+
+    def close(self):
+        pass
+
+
+def origin(req):
+    if req.url.path == "/api/live":
+        return httpx.Response(200, json={"items": [
+            {"name": "Restringido", "channelCode": "R", "restricted": "1"},
+            {"name": "Público", "channelCode": "☆ TV+", "restricted": "0"},
+            {"name": "Sin clasificar", "channelCode": "unknown"},
+        ]})
+    if req.url.path.startswith("/api/live/play/"):
+        ref = "live_" + req.url.path.rsplit("/", 1)[1]
+        return httpx.Response(200, json={"sessionId": ref, "hls": f"/live_proxy/{ref}.m3u8"})
+    if req.url.path.startswith("/live_proxy/") and req.url.path.endswith(".m3u8"):
+        return httpx.Response(200, text="#EXTM3U\n#EXTINF:4,\n" + req.url.path[:-5] + "/https%3A%2F%2Fsource.example%2Fs.ts\n")
+    if req.url.path.endswith("s.ts"):
+        return httpx.Response(200, content=b"example")
+    if req.url.path == "/api/play/private1":
+        return httpx.Response(200, json={"sessionId": "vod", "hlsH264": "/hls_h264/vod.m3u8"})
+    raise AssertionError(req.url)
+
+
+class TVMedia(TestCase):
+    def setUp(self):
+        tmp = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"XSTREAM_BOOTSTRAP_USERNAME": "viewer",
+                                                  "XSTREAM_BOOTSTRAP_PASSWORD": "test-fixture-only"}))
+        self.client = self.enterContext(TestClient(create_app(Path(tmp)/"empty", Path(tmp)/"state")))
+        app = self.client.app.state
+        app.catalog = TestCatalog()
+        app.upstream._transport = httpx.MockTransport(origin)
+        self.tv, self.other = [{"Authorization": "Bearer " + app.store.add_device(1, device, device)[1]}
+                               for device in ("roku", "android-tv")]
+
+    def post(self, path, data, auth=None):
+        return self.client.post("/api/v1/tv/" + path, json=data, headers=auth or self.tv)
+
+    def view(self, page, **kw):
+        result = self.post("view", dict(page=page, client=5, **kw))
+        self.assertEqual(result.status_code, 200)
+        return result.json()
+
+    def test_live(self):
+        self.assertEqual(self.client.get("/api/v1/live").json()["total"], 1)
+        guide = self.view("0201")
+        self.assertNotIn("Restringido", str(guide))
+        action = next(x["action"] for x in guide["controls"] if x["id"] == "channel0")
+        self.assertEqual(action["stream"], "live")
+        uri = self.post("playback/live/" + action["item"], {}).json()["hlsH264"]
+        def get(path):
+            self.assertEqual(self.client.get(path, headers=self.other).status_code, 401)
+            return self.client.get(path, headers=self.tv)
+        playlist = get(uri).text.splitlines()[-1]
+        parts = get(playlist).text
+        self.assertNotIn("source.example", parts)
+        self.assertEqual(get(parts.splitlines()[-1]).content, b"example")
+        self.assertEqual(get(playlist.replace("index.m3u8", "0.ts")).status_code, 404)
+
+    def test_parental(self):
+        def change(kind, value):
+            return self.post("change", dict(kind=kind, value=value))
+        self.assertEqual(change("unlock", "1234").status_code, 403)
+        self.assertEqual(change("pin", "1234").status_code, 200)
+        self.assertEqual(change("unlock", "9999").status_code, 403)
+        self.assertNotIn("Prueba privada", str(self.view("1201")))
+        access = change("unlock", "1234").json()["access"]
+        data = {"access": access}
+        self.assertIn("Prueba privada", str(self.view("1201", **data)))
+        self.assertNotIn(access, str(self.view("1201", **data)))
+        self.assertIn("Restringido", str(self.view("1202", **data)))
+        self.assertNotIn("Público", str(self.view("1202", **data)))
+        self.assertEqual(self.client.post("/api/v1/playback/private1", json={}, headers=self.tv).status_code, 404)
+        uris = []
+        for route in ("playback/adult/private1", "playback/live/" + digest("R")):
+            self.assertEqual(self.post(route, {}).status_code, 403)
+            self.assertEqual(self.post(route, data, self.other).status_code, 403)
+            uris.append(self.post(route, data).json()["hlsH264"])
+        self.post("lock", data)
+        for uri in uris:
+            self.assertEqual(self.client.get(uri, headers=self.tv).status_code, 401)
+        self.assertNotIn("Prueba privada", str(self.view("1201", **data)))
+        access = change("unlock", "1234").json()["access"]
+        change("pin", "1234")
+        self.assertNotIn("Prueba privada", str(self.view("1201", access=access)))
+
+    def test_navigation(self):
+        self.post("change", {"kind":"pin", "value":"4321"})
+        access = self.post("change", {"kind":"unlock", "value":"4321"}).json()["access"]
+        for page in ["0812", "0809", "0302", "1201", "1202", "0409"]:
+            data = self.view(page, access=access, audio=[{"name":"A"}]*8, subtitles=[{"name":"B"}]*3)
+            reached = {data["focus"]}
+            for _ in data["controls"]:
+                for c in data["controls"]:
+                    if c["id"] in reached:
+                        reached.update(c["edges"].values())
+            self.assertFalse({c["id"] for c in data["controls"]} - reached, page)
+
+    def test_actual_tracks(self):
+        for page in ("0409", "0509"):
+            screen = self.view(page, audio=[{"name": "Catalán", "selected": True}],
+                               subtitles=[{"name": "Italiano"}])
+            self.assertIn("Catalán", str(screen))
+            self.assertNotIn("Tamaño", str(screen))
+            self.assertEqual([c["action"]["op"] for c in screen["controls"]], ["track"]*3 + ["resume"])
+            self.assertIn("Sin pistas disponibles", str(self.view(page)))
+        self.assertIn("Tamaño", str(self.view("0814")))

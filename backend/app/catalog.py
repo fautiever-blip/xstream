@@ -411,12 +411,12 @@ class Catalog:
         return self._fetch_items(ids)
 
     # -- ficha ------------------------------------------------------------ #
-    def get_item(self, content_id: str) -> dict | None:
+    def get_item(self, content_id: str, include_adult=True) -> dict | None:
         with self._lock:
             row = self._conn.execute(
                 "SELECT item_json FROM titles WHERE contentId = ?", (content_id,)
             ).fetchone()
-            if not row and self._has_adult:
+            if not row and include_adult and self._has_adult:
                 row = self._conn.execute(
                     "SELECT item_json FROM adult_titles WHERE contentId = ?",
                     (content_id,),

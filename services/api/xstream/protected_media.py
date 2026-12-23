@@ -11,8 +11,13 @@ from .store import digest
 
 router = APIRouter()
 CODE = re.compile(r"[A-Za-z0-9_-]{43}")
+LIVE_ID = re.compile(r"live_[\w .☆+&!\u00a0-]{1,128}")
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS tv_private(
+ device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+ token_hash TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS playback_grants(
  token_hash TEXT PRIMARY KEY,
  legacy_id TEXT NOT NULL,
@@ -20,6 +25,10 @@ CREATE TABLE IF NOT EXISTS playback_grants(
  device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
  expires INTEGER NOT NULL,
  CHECK ((web_session_hash IS NOT NULL) <> (device_id IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS tv_playback(
+ grant_hash TEXT PRIMARY KEY REFERENCES playback_grants(token_hash) ON DELETE CASCADE,
+ live INTEGER NOT NULL, private_hash TEXT
 );
 """
 HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
@@ -31,9 +40,11 @@ def setup_media(store):
         conn.executescript(SCHEMA)
 
 
-def issue_grant(request, result, account, web_session):
+def issue_grant(request, result, account, web_session, *, live=False, private=None):
     ref = result.get("sessionId") if isinstance(result, dict) else None
-    if not isinstance(ref, str) or not SESSION_ID.fullmatch(ref) or result.get("hlsH264") != f"/hls_h264/{ref}.m3u8":
+    prefix, field = ("live_proxy", "hls") if live else ("hls_h264", "hlsH264")
+    allowed = LIVE_ID if live else SESSION_ID
+    if not isinstance(ref, str) or not allowed.fullmatch(ref) or result.get(field) != f"/{prefix}/{ref}.m3u8":
         raise HTTPException(502, "El proveedor no devolvió una lista H.264 válida")
     code = secrets.token_urlsafe(32)
     now = int(time.time())
@@ -43,6 +54,10 @@ def issue_grant(request, result, account, web_session):
             "INSERT INTO playback_grants VALUES(?,?,?,?,?)",
             (digest(code), ref, web_session, None if web_session else account["id"], now + 4 * 3600),
         )
+        if live or private:
+            conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(code), live, private))
+    if live:
+        return {"hlsH264": f"/hls_h264/{code}.m3u8", "live": True}
     # Keep the old field name and prefix for Roku installations that already validate them.
     public = {"hlsH264": f"/hls_h264/{code}.m3u8", "quality": "720p"}
     # Exponer los idiomas de audio que reporta el proveedor (p.ej. "spa,spa,eng").
@@ -62,15 +77,18 @@ def checked_grant(request: Request, token: str):
     now = int(time.time())
     with request.app.state.store.db() as conn:
         row = conn.execute("""
-            SELECT g.* FROM playback_grants g
+            SELECT g.*, t.live, t.private_hash, p.expires AS private_expires FROM playback_grants g
+            LEFT JOIN tv_playback t ON t.grant_hash=g.token_hash
+            LEFT JOIN tv_private p ON p.token_hash=t.private_hash AND p.device_id=g.device_id
             LEFT JOIN devices d ON g.device_id=d.id
             LEFT JOIN account_sessions a ON g.web_session_hash=a.token_hash
             JOIN users u ON u.id=COALESCE(d.user_id,a.user_id)
             JOIN subscriptions s ON s.user_id=u.id
             WHERE g.token_hash=? AND g.expires>? AND u.enabled=1 AND s.enabled=1
             AND (s.expires_on IS NULL OR s.expires_on>=date('now'))
+            AND (t.private_hash IS NULL OR p.expires>?)
             AND (d.enabled=1 OR a.expires>?)
-        """, (digest(token), now, now)).fetchone()
+        """, (digest(token), now, now, now)).fetchone()
     if row is None:
         raise HTTPException(401, "La sesión de reproducción venció")
     if row["web_session_hash"] is not None:
@@ -82,12 +100,20 @@ def checked_grant(request: Request, token: str):
         device = request.app.state.store.device(value) if scheme.lower() == "bearer" and CODE.fullmatch(value) else None
         if not device or device["id"] != row["device_id"]:
             raise HTTPException(401, "Reproduce desde el televisor vinculado")
-    return row["legacy_id"]
+    if row["private_hash"] and row["private_expires"] < now + 300:
+        with request.app.state.store.db() as conn:
+            conn.execute("UPDATE tv_private SET expires=? WHERE token_hash=? AND expires<? AND expires>?",
+                         (now + 900, row["private_hash"], now + 300, now))
+    return row["legacy_id"], bool(row["live"])
 
 
 @router.get("/hls_h264/{grant}.m3u8")
 def master(grant: str, request: Request):
-    checked_grant(request, grant)
+    _, live = checked_grant(request, grant)
+    if live:
+        return Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\n"
+                        f"/api/v1/media/{grant}/index.m3u8\n",
+                        media_type="application/vnd.apple.mpegurl", headers=HEADERS)
     body = ("#EXTM3U\n#EXT-X-VERSION:3\n"
             '#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS="avc1.4d401f,mp4a.40.2"\n'
             f"/api/v1/media/{grant}/index.m3u8\n")
@@ -96,7 +122,9 @@ def master(grant: str, request: Request):
 
 @router.get("/api/v1/media/{grant}/index.m3u8")
 async def playlist(grant: str, request: Request):
-    legacy_id = checked_grant(request, grant)
+    legacy_id, live = checked_grant(request, grant)
+    if live:
+        return await live_playlist(request, grant, legacy_id)
     try:
         response = await request.app.state.upstream.get(f"/hls_h264/{legacy_id}.m3u8")
     except httpx.RequestError as exc:
@@ -121,11 +149,53 @@ async def playlist(grant: str, request: Request):
 
 @router.get("/api/v1/media/{grant}/{number}.ts")
 async def segment(grant: str, number: int, request: Request):
-    legacy_id = checked_grant(request, grant)
-    if number < 0 or number > 200000:
+    legacy_id, live = checked_grant(request, grant)
+    if live or number < 0 or number > 200000:
         raise HTTPException(404, "Segmento no encontrado")
+    return await stream_segment(request, f"/seg_h264/{legacy_id}/{number}.ts")
+
+
+async def live_playlist(request, grant, ref):
+    try:
+        response = await request.app.state.upstream.get(f"/live_proxy/{ref}.m3u8")
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Señal temporalmente no disponible") from exc
+    if not response.text.startswith("#EXTM3U"):
+        raise HTTPException(502, "Lista de directo no válida")
+    # Only expose opaque IDs for paths actually returned by the local resolver.
+    segments = request.app.state.live_segments
+    lines = []
+    for raw in response.text.splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            if "URI=" in line.upper():
+                raise HTTPException(502, "Lista externa no admitida")
+        elif line:
+            if not line.startswith(f"/live_proxy/{ref}/") or len(line) > 8192:
+                raise HTTPException(502, "Segmento de directo no válido")
+            part = digest(line)
+            segments[part] = (ref, line)
+            segments.move_to_end(part)
+            if len(segments) > 16384:
+                segments.popitem(last=False)
+            line = f"/api/v1/media/{grant}/live/{part}.ts"
+        lines.append(line)
+    return Response("\n".join(lines)+"\n", media_type="application/vnd.apple.mpegurl", headers=HEADERS)
+
+
+@router.get("/api/v1/media/{grant}/live/{part}.ts")
+async def live_segment(request: Request, grant: str, part: str):
+    ref, live = checked_grant(request, grant)
+    found = request.app.state.live_segments.get(part)
+    if not live or not found or found[0] != ref:
+        raise HTTPException(404, "Segmento no disponible")
+    return await stream_segment(request, found[1])
+
+
+async def stream_segment(request, path):
     upstream = request.app.state.upstream
-    upstream_request = upstream.build_request("GET", f"/seg_h264/{legacy_id}/{number}.ts")
+    upstream_request = upstream.build_request("GET", path)
     try:
         response = await upstream.send(upstream_request, stream=True)
     except httpx.RequestError as exc:

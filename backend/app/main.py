@@ -311,6 +311,8 @@ async def vod(
     genre: str | None = None,
     actor: str | None = None,
 ):
+    if request.headers.get("x-xstream-public") and type == "adult":
+        return err(request, "Se requiere el control parental de la TV", 403)
     t0 = time.time()
     cat, failure = _catalog_or_none(request)
     if failure:
@@ -375,7 +377,7 @@ async def vod_detail(request: Request, content_id: str):
     cat, failure = _catalog_or_none(request)
     if failure:
         return failure
-    item = cat.get_item(content_id)
+    item = cat.get_item(content_id, include_adult=not request.headers.get("x-xstream-public"))
     if item is None:
         return err(request, "contentId no encontrado", 404)
     return json_response(

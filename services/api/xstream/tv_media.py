@@ -1,0 +1,113 @@
+"""TV guide and playback. The resolver stays on loopback, behind device grants."""
+import secrets
+import time
+from urllib.parse import quote
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from .accounts import limit, no_store
+from .protected_media import issue_grant
+from .store import digest
+
+router = APIRouter(prefix="/api/v1/tv")
+PRIVATE_SECONDS = 15 * 60
+
+
+def grant_private(db, device_id):
+    secret = secrets.token_urlsafe(32)
+    db.execute("INSERT OR REPLACE INTO tv_private(device_id, token_hash, expires) VALUES(?,?,?)",
+               (device_id, digest(secret), int(time.time()) + PRIVATE_SECONDS))
+    return secret
+
+
+def check_private(store, account, secret):
+    if not account or not secret:
+        return False
+    with store.db() as db:
+        return bool(db.execute(
+            "SELECT 1 FROM tv_private WHERE device_id=? AND token_hash=? AND expires>?",
+            (account["id"], digest(secret), int(time.time()))).fetchone())
+
+
+async def origin(app, path, method="GET"):
+    try:
+        response = await app.upstream.request(method, path, headers={"Accept-Encoding": "gzip"})
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, dict):
+            return payload
+    except (httpx.HTTPError, ValueError):
+        pass
+    raise HTTPException(503, "La señal no está disponible. Prueba de nuevo en unos minutos.")
+
+
+async def channels(app):
+    # Never forward the resolver's addresses, credentials or arbitrary channel codes.
+    async with app.guide_lock:
+        if app.guide_until < time.monotonic():
+            raw = await origin(app, "/api/live?limit=5000")
+            result = {}
+            for item in raw.get("items", []):
+                code = str(item.get("channelCode") or "")
+                if not code or "/" in code or code in (".", ".."):
+                    continue
+                key = digest(code)
+                restricted = str(item.get("restricted", "1")).lower() not in ("0", "false")
+                entry = {k: item[k] for k in ("name", "channelCode", "tags", "posterList", "quality") if k in item}
+                entry.update(channelKey=key, restricted=restricted)
+                result[key] = entry
+            app.guide, app.guide_until = result, time.monotonic() + 60
+    return app.guide
+
+
+async def guide(app, private, offset, size, query=""):
+    items = [c for c in (await channels(app)).values() if c["restricted"] == private
+             and query.casefold() in f"{c.get('name')} {c['channelCode']} {c.get('tags')}".casefold()]
+    return {"total": len(items), "items": items[offset:offset + size]}
+
+
+class Access(BaseModel):
+    access: str = Field(default="", max_length=64)
+
+
+@router.post("/lock")
+def lock(body: Access, request: Request):
+    with request.app.state.store.db() as db:
+        db.execute("DELETE FROM tv_private WHERE token_hash=?", (digest(body.access),))
+    return no_store({"locked": True})
+
+
+@router.post("/playback/{kind}/{key}")
+async def start(kind: str, key: str, data: Access, request: Request):
+    app = request.app.state
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    user = app.store.device(token) if scheme.lower() == "bearer" else None
+    if not user:
+        raise HTTPException(401, "Vincula el televisor con un plan activo")
+    limit(request, "playback", 60)
+    live = kind == "live"
+    if live:
+        item = (await channels(app)).get(key)
+        if not item:
+            raise HTTPException(404, "Canal no disponible")
+        private = item["restricted"]
+        path = "/api/live/play/" + quote(item["channelCode"], safe="")
+    elif kind == "adult":
+        private = True
+        path = "/api/play/" + quote(key, safe="") + "?quality=720&episode=1"
+    else:
+        raise HTTPException(404, "Contenido no disponible")
+    if private and not check_private(app.store, user, data.access):
+        raise HTTPException(403, "Vuelve a introducir el PIN")
+    if not live:
+        with app.store.db() as db:
+            hidden = db.execute("SELECT 1 FROM catalog_overrides WHERE content_id=? AND hidden=1", (key,)).fetchone()
+        if hidden or not app.catalog or not app.catalog.private_title(key):
+            raise HTTPException(404, "Título no disponible")
+    result = await origin(app, path, "POST")
+    if live and result.get("sessionId") != "live_" + item["channelCode"].strip():
+        raise HTTPException(502, "El canal no corresponde con la sesión")
+    return no_store(issue_grant(request, result, user, None, live=live,
+                                private=digest(data.access) if private else None))

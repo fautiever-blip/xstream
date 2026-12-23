@@ -7,13 +7,12 @@ import os
 import time
 from typing import Literal
 
-import httpx
 import qrcode
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import library
+from . import library, tv_media
 from .accounts import hash_password, limit, no_store
 
 router = APIRouter(prefix="/api/v1/tv")
@@ -67,7 +66,16 @@ CREATE TABLE IF NOT EXISTS tv_feedback (
 """
 
 
+class Track(BaseModel):
+    name: str = Field(max_length=100)
+    selected: bool = False
+
+
 class View(BaseModel):
+    client: int = Field(default=4, exclude=True)
+    access: str = Field(default="", max_length=64, exclude=True)
+    audio: list[Track] = Field(default_factory=list, max_length=128, exclude=True)
+    subtitles: list[Track] = Field(default_factory=list, max_length=128, exclude=True)
     page: str = Field(default="0202", pattern=r"^\d{4}$")
     item: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{0,128}$")
     offset: int = Field(default=0, ge=0, le=100000)
@@ -127,9 +135,11 @@ def change(data: Change, request: Request):
                 if not hmac.compare_digest(opts["pin"], hash_password(val, salt)):
                     raise HTTPException(403, "PIN incorrecto")
                 if data.kind == "pin":
+                    db.execute("DELETE FROM tv_private WHERE device_id IN (SELECT id FROM devices WHERE user_id=?)", (uid,))
                     db.execute("UPDATE tv_options SET pin=NULL WHERE user_id=?", (uid,))
                     return no_store({"message": "PIN eliminado. Puedes crear otro."})
-                return no_store({"message": "PIN verificado. No hay títulos restringidos disponibles."})
+                access = tv_media.grant_private(db, user["id"])
+                return no_store({"message": "PIN verificado", "access": access})
             if data.kind == "unlock":
                 raise HTTPException(403, "Primero crea un PIN en Control parental")
             db.execute("UPDATE tv_options SET pin=? WHERE user_id=?", (hash_password(val), uid))
@@ -219,7 +229,7 @@ class Screen:
                 if pos and pos[0] > 5000 and pos[0] + 5000 < pos[1]:
                     self.resume = pos[0] // 1000
                     self.last_episode = pos[2] or 1
-        self.item = self.lookup(state.item)
+        self.item = self.lookup(state.item) if state.page not in ("1201", "1202") else {}
         self.series = self.item.get("programType") == "teleplay"
         self.count = (
             min(10000, max(1, int(self.item.get("updateCount") or self.item.get("volumnCount") or 1)))
@@ -478,43 +488,74 @@ class Screen:
                 "next", x + 237, y, 225, 66, "Siguiente", self.state(self.page, "replace", offset=off + size)
             )
 
+    def stream_action(self, item, kind):
+        if not self.user:
+            return LINK
+        if self.s.client < 5:
+            return go("0301", q="update")
+        key = item["contentId"] if kind == "adult" else item.get("channelKey", "")
+        return {"op": "play", "stream": kind, "item": key, "episode": 1, "start": 0,
+                "name": item.get("name") or "Xstream"}
+
     def guide(self):
+        if self.page == "0301":
+            return self.message("TV en vivo", "Actualiza Xstream TV para reproducir canales en directo.")
         items = self.live.get("items", [])
         if not items:
             return self.message("TV en vivo", "Guía temporalmente no disponible.")
         full = self.page == "0302"
+        total = self.live.get("total", 0)
         if full:
-            self.title(152, 103, 890, "Canales en vivo")
-        x = 132 if full else 1398
-        for i, a in enumerate(items[:7]):
-            self.button(
-                "channel" + str(i),
-                x,
-                204 + i * (95 if full else 75),
-                522 if full else 408,
-                72 if full else 66,
-                a.get("name", "Canal"),
-                go("0301", q=str(a.get("channelCode", ""))[:60], offset=self.s.offset),
-                "broadcast",
-                size=24,
-            )
-        self.pagination(self.live.get("total", 0), 7, 750 if full else 438, 873)
-        if not full:
+            self.title(132, 103, 1100, f"Canales en vivo · {total}")
+            self.button("locked", 1350, 93, 426, 72, "Área privada", go("0809"), "lock")
+        else:
             self.rect(438, 204, 936, 527, SURFACE)
             self.image(666, 327, 480, 122, "logo")
-            self.label(471, 573, 870, 57, "Guía de canales", 39, WHITE, DISPLAY)
-            self.label(471, 648, 870, 48, "Selecciona un canal para consultar su señal.", 27, MUTED)
+            self.label(471, 573, 870, 57, f"{total} canales en vivo", 39, WHITE, DISPLAY)
+            self.label(471, 648, 870, 48, "OK para abrir la guía completa", 27, MUTED)
             self.hit("guide", 438, 204, 936, 527, go("0302"), right="channel0", up="tool0")
-            self.focus = "guide"
             self.title(438, 777, 915, "Explorar canales")
-        if self.page == "0301":
-            channel = next((a for a in items if str(a.get("channelCode")) == self.s.q), {})
-            self.message(
-                channel.get("name", "TV en vivo"),
-                "El origen no ofrece una señal HLS autorizada para este canal.",
-                BACK,
-                "Volver a la guía",
-            )
+        for i, item in enumerate(items[:21 if full else 7]):
+            x = 132 + 555 * (i // 7) if full else 1398
+            self.button("channel" + str(i), x, 204 + i % 7 * (90 if full else 75),
+                        528 if full else 408, 72 if full else 66, item.get("name") or "Canal",
+                        self.stream_action(item, "live"), "broadcast", size=24)
+        self.pagination(total, 21 if full else 7, 750 if full else 438, 873)
+        if full:
+            self.label(132, 873, 480, 66, f"{self.s.offset + 1} – {self.s.offset + len(items)} de {total}", 27, MUTED)
+        self.focus = "channel0" if full else "guide"
+
+    def private(self):
+        if not tv_media.check_private(self.app.store, self.user, self.s.access):
+            return self.message("Área bloqueada", "Verifica el PIN para continuar.",
+                                go("0809", "replace") if self.user else LINK, "Verificar PIN" if self.user else "Vincular TV")
+        movies = self.page == "1201"
+        self.image(132, 90, 240, 61, "logo")
+        self.title(441, 96, 780, "Área privada · 18+")
+        self.button("lock", 1380, 81, 390, 78, "Bloquear y salir", BACK, "lock")
+        self.button("films", 132, 201, 387, 72, "Películas", go("1201", "replace"), "film-slate", selected=movies)
+        self.button("channels", 543, 201, 387, 72, "TV en vivo", go("1202", "replace"), "broadcast", selected=not movies)
+        size = 12 if movies else 18
+        if movies:
+            items, total = self.cat.private_page(self.s.offset, size, self.hidden) if self.cat else ([], 0)
+        else:
+            items, total = self.live.get("items", []), self.live.get("total", 0)
+        self.label(1122, 201, 648, 72, f"{total} " + ("títulos" if movies else "canales"), 27, MUTED, BOLD, "right")
+        for i, item in enumerate(items):
+            act = self.stream_action(item, "adult" if movies else "live")
+            if movies:
+                x, y = 132 + (i % 6) * 278, 307 + (i // 6) * 294
+                self.rect(x, y, 249, 222, SURFACE)
+                self.image(x, y, 249, 222, art(item))
+                self.label(x, y + 228, 249, 45, item.get("name"), 23, WHITE, SEMI)
+                self.hit("private" + str(i), x, y, 249, 222, act)
+            else:
+                self.button("private" + str(i), 132 + (i // 6) * 555, 312 + (i % 6) * 90, 528, 72,
+                            item.get("name") or "Canal", act, "broadcast", size=24)
+        if not items:
+            self.label(132, 414, 1500, 90, "Sin contenido disponible en este momento.", 30, MUTED)
+        self.pagination(total, size, 1308, 917)
+        self.focus = "private0" if items else "films" if movies else "channels"
 
     def search(self):
         self.image(132, 91, 240, 61, "logo")
@@ -717,7 +758,8 @@ class Screen:
             self.label(483, 450, 930, 84, "Perfil disponible del servidor   ·   H.264")
             self.button("hd", 483, 579, 465, 90, "720p HD", BACK, selected=True)
         elif p == "0411":
-            self.options(False)
+            self.message("Audio y subtítulos", "Inicia el vídeo y abre Idioma para ver las pistas de este título.",
+                         self.play(ep), "Reproducir")
 
     def episodes(self, y):
         for i, n in enumerate(range(self.s.offset, min(self.count, self.s.offset + 9))):
@@ -733,11 +775,29 @@ class Screen:
                 up="seasons",
             )
 
-    def options(self, global_):
-        x, y = (528, 267) if global_ else (402, 282)
-        if not global_:
-            self.modal("Audio y subtítulos", 354, 143, 1212, 794)
-        for r, n in enumerate(([5] if global_ else []) + list(range(5))):
+    def tracks(self):
+        self.modal("Audio y subtítulos", 333, 108, 1254, 864)
+        total = 0
+        for column, (kind, title, tracks) in enumerate([
+            ("audio", "Audio", self.s.audio), ("subtitles", "Subtítulos", self.s.subtitles)
+        ]):
+            x = 390 + column * 588
+            self.label(x, 238, 543, 54, title, 29, WHITE, BOLD)
+            choices = list(enumerate(tracks))
+            if column == 1 and tracks:
+                choices.insert(0, (-1, Track(name="Desactivados", selected=not any(t.selected for t in tracks))))
+            total = max(total, len(choices))
+            if not choices:
+                self.label(x, 318, 543, 75, "Sin pistas disponibles", 26, MUTED)
+            for row, (index, track) in enumerate(choices[self.s.offset:self.s.offset + 6]):
+                self.button(kind + str(index), x, 309 + 84 * row, 543, 69, track.name,
+                            {"op": "track", "kind": kind, "index": index}, selected=track.selected, size=26)
+        self.button("done", 390, 852, 330, 72, "Listo", {"op": "resume"} if self.s.client >= 5 else BACK, "check")
+        self.pagination(total, 6, 1062, 855)
+
+    def options(self):
+        x, y = 528, 267
+        for r, n in enumerate([5, 0, 1, 2, 3, 4]):
             t, *items = PREFS[n]
             self.label(x, y + r * 100, 237, 76, t, 27, WHITE, BOLD)
             for i, val in enumerate(items):
@@ -752,13 +812,13 @@ class Screen:
                     selected=int(self.prefs[n]) == i,
                     size=26,
                 )
-        self.button("done", x, 889 if global_ else 804, 270, 78, "Listo", BACK, "check")
-        self.focus = "opt5-0" if global_ else "opt0-0"
+        self.button("done", x, 889, 270, 78, "Listo", BACK, "check")
+        self.focus = "opt5-0"
 
     def player(self):
         p = self.page
         if p in ("0409", "0509"):
-            return self.options(False)
+            return self.tracks()
         if p == "0508":
             self.rect(0, 636, 1920, 444, "09090BEF")
             self.title(192, 708, 876, "Elegir episodio")
@@ -770,9 +830,9 @@ class Screen:
             self.message(
                 ["Maneja el reproductor", "Resolución de vídeo", "Audio y subtítulos"][n],
                 [
-                    "Usa el mando para pausar y buscar. Abre Opciones para cambiar las preferencias.",
+                    "Usa el mando para pausar y buscar. Abre Idioma para cambiar las pistas.",
                     "El servidor transmite HLS en HD. La disponibilidad depende del título.",
-                    "Las preferencias se aplican cuando el vídeo contiene las pistas correspondientes.",
+                    "Idioma muestra las pistas que el reproductor reconoce en este vídeo.",
                 ][n],
                 self.state(["0404", "0407", "0408"][n], "replace"),
                 "Entendido" if n == 2 else "Siguiente",
@@ -783,7 +843,7 @@ class Screen:
         for i, (t, icon, act) in enumerate(
             [
                 ("Continuar", "play", BACK),
-                ("Idioma", "subtitles", self.state("0509" if self.series else "0409")),
+                ("Idioma", "subtitles", self.state("0509" if self.series else "0409", offset=0)),
                 (
                     "Episodios" if self.series else "Calidad HD",
                     "film-strip" if self.series else "gear",
@@ -945,8 +1005,13 @@ class Screen:
                 go("0813") if u else LINK,
                 "key",
             )
-            self.focus = "config"
+            if self.pin:
+                self.button("private", 1050, 666, 558, 81, "Abrir área privada", go("0809"), "lock")
+            self.focus = "private" if self.pin else "config"
         elif p in ("0813", "0809"):
+            if p == "0809" and u and not self.pin:
+                return self.message("Área privada", "Crea un PIN de cuatro dígitos en Control parental.",
+                                    go("0812", "replace"), "Configurar PIN")
             if not u:
                 return self.message(
                     "Control parental", "Vincula tu cuenta para continuar.", LINK, "Vincular TV"
@@ -967,7 +1032,7 @@ class Screen:
                 "cancel", 588, 831, 744, 69, "Cancelar", go("0806", "replace") if p == "0809" else BACK
             )
         elif p == "0814":
-            self.options(True)
+            self.options()
         elif p == "0816":
             self.image(528, 276, 360, 92, "logo")
             self.label(528, 474, 1200, 84, "Xstream para TV", 54, WHITE, DISPLAY)
@@ -1003,6 +1068,8 @@ class Screen:
             self.grid()
         elif p in ("0301", "0302"):
             self.guide()
+        elif p in ("1201", "1202"):
+            self.private()
         elif p in ("0701", "0702", "0704"):
             self.search()
         elif p == "0705":
@@ -1116,15 +1183,15 @@ class Screen:
 async def tv_view(state: View, request: Request):
     app = request.app.state
     live = {}
-    if state.page in ("0201", "0301", "0302"):
+    user = device(request)
+    private = state.page == "1202"
+    if state.page in ("0201", "0302") or (private and tv_media.check_private(app.store, user, state.access)):
         try:
-            result = await app.upstream.get("/api/live", params={"limit": 7, "offset": state.offset})
-            if result.is_success:
-                live = result.json()
-        except (httpx.HTTPError, ValueError):
+            live = await tv_media.guide(app, private, state.offset, {"0302": 21, "1202": 18}.get(state.page, 7))
+        except HTTPException:
             pass
 
     def render():
-        return Screen(app, state, device(request), live).draw()
+        return Screen(app, state, user, live).draw()
 
     return no_store(await run_in_threadpool(render))

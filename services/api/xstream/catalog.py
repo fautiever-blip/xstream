@@ -391,6 +391,21 @@ class Catalog:
             return None
         return json.loads(row["item_json"])
 
+    def private_title(self, key):
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM adult_titles WHERE contentId=?", (key,)).fetchone()
+
+    def private_page(self, offset, size, hidden):
+        with self._lock:
+            if not self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='adult_titles'").fetchone():
+                return [], 0
+            keys = [r[0] for r in self._conn.execute("SELECT contentId FROM adult_titles ORDER BY contentId")
+                    if r[0] not in hidden]
+            items = [json.loads(self._conn.execute(
+                "SELECT item_json FROM adult_titles WHERE contentId=?", (key,)).fetchone()[0])
+                for key in keys[offset:offset+size]]
+        return items, len(keys)
+
     def close(self) -> None:
         try:
             self._conn.close()

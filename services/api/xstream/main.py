@@ -1,3 +1,5 @@
+import asyncio
+from collections import OrderedDict
 import os
 import re
 import secrets
@@ -24,7 +26,7 @@ from .config import CATALOG_DB
 from .store import Store
 from .protected_media import issue_grant, router as media_router, setup_media
 from .client_api import router as client_router
-from . import library
+from . import library, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -75,6 +77,9 @@ class Playback(BaseModel):
 def create_app(db=CATALOG_DB, state_db=None):
     @asynccontextmanager
     async def lifespan(app):
+        app.state.guide_lock = asyncio.Lock()
+        app.state.guide_until = 0
+        app.state.live_segments = OrderedDict()
         app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
         setup_accounts(app.state.store)
         setup_media(app.state.store)
@@ -103,6 +108,7 @@ def create_app(db=CATALOG_DB, state_db=None):
     app.include_router(media_router)
     app.include_router(client_router)
     app.include_router(tv_router)
+    app.include_router(tv_media.router)
     app.include_router(library.router)
 
     @app.middleware("http")
@@ -235,13 +241,22 @@ def create_app(db=CATALOG_DB, state_db=None):
             raise HTTPException(404, "Título no disponible")
         return {"item": item}
 
+    @app.get("/api/live")
+    async def public_guide(
+        request: Request, q: Annotated[str, Query(max_length=100)] = "",
+        limit: Annotated[int, Query(ge=1, le=5000)] = 5000,
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    ):
+        data = await tv_media.guide(request.app.state, False, offset, limit, q)
+        return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
     @app.get("/api/v1/live")
     async def live(
         request: Request, q: Annotated[str, Query(max_length=100)] = "",
         limit: Annotated[int, Query(ge=1, le=120)] = 36,
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ):
-        data = await legacy(request, "/api/live", params={"q": q, "limit": limit, "offset": offset})
+        data = await tv_media.guide(request.app.state, False, offset, limit, q)
         fields = ("name", "channelCode", "tags", "posterList", "restricted", "quality")
         return {"total": data.get("total", 0), "items": [
             {k: c[k] for k in fields if k in c} for c in data.get("items", [])

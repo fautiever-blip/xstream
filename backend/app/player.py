@@ -27,7 +27,7 @@ from .media import MediaClient
 from .sessions import SessionStore
 
 FFMPEG = config.FFMPEG
-_ENCODER_VERSION = config.ENCODER_VERSION
+_ENCODER_VERSION = config.ENCODER_VERSION + "-tracks-v1"
 
 
 def _transcode_segment_bytes(in_bytes: bytes, start_sec: float) -> bytes:
@@ -41,7 +41,7 @@ def _transcode_segment_bytes(in_bytes: bytes, start_sec: float) -> bytes:
         cmd = [
             FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", in_path,
-            "-map", "0:v:0", "-map", "0:a:0",
+            "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-c:s", "copy",
             "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-level", "3.1", "-crf", "23", "-threads", "4",
             "-c:a", "aac", "-b:a", "128k",
             "-mpegts_flags", "+resend_headers",

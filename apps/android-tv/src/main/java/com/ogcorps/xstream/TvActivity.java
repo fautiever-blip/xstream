@@ -81,7 +81,13 @@ public final class TvActivity extends Activity {
   int generation, videoDepth;
   Entry beforeVideo;
 
-  private static JSONObject obj(Object... entries) {
+  final PlaybackTracks tracks = new PlaybackTracks();
+  String privateAccess = "";
+  final Runnable lockIdle = () -> {
+    if (!privateAccess.isEmpty() && playing == null) leavePrivate();
+  };
+
+  static JSONObject obj(Object... entries) {
     JSONObject o = new JSONObject();
     try {
       for (int n = 0; n < entries.length; n += 2) o.put((String) entries[n], entries[n + 1]);
@@ -270,7 +276,7 @@ public final class TvActivity extends Activity {
             c.setInstanceFollowRedirects(false);
             c.setRequestMethod("POST");
             c.setConnectTimeout(11000);
-            c.setReadTimeout(path.startsWith("playback/") ? 98000 : 22000);
+            c.setReadTimeout(path.contains("playback/") ? 98000 : 22000);
             c.setRequestProperty("Content-Type", "application/json");
             if (!secret.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + secret);
             c.setDoOutput(true);
@@ -307,13 +313,48 @@ public final class TvActivity extends Activity {
     ui.postDelayed(hide, 3200);
   }
 
+  void lockPrivate() {
+    if (privateAccess.isEmpty()) return;
+    String old = privateAccess;
+    privateAccess = "";
+    ui.removeCallbacks(lockIdle);
+    cache.evictAll();
+    page.removeAllViews();
+    request("tv/lock", obj("access", old), ignored -> {});
+  }
+
+  void leavePrivate() {
+    if (player != null) release();
+    overlay = false;
+    lockPrivate();
+    showPage();
+    navigate(obj("page", "0202"), "home");
+  }
+
   void load() {
+    String screen = state.optString("page");
+    boolean restricted = screen.equals("1201") || screen.equals("1202");
+    if (!restricted && !overlay) lockPrivate();
+    JSONObject body = obj("client", 5);
+    for (Iterator<String> it = state.keys(); it.hasNext(); ) {
+      String name = it.next();
+      put(body, name, state.opt(name));
+    }
+    if (restricted) {
+      put(body, "access", privateAccess);
+      ui.removeCallbacks(lockIdle);
+      ui.postDelayed(lockIdle, 15 * 60_000L);
+    }
+    if (player != null && (screen.equals("0409") || screen.equals("0509"))) {
+      put(body, "audio", tracks.describe(player, C.TRACK_TYPE_AUDIO));
+      put(body, "subtitles", tracks.describe(player, C.TRACK_TYPE_TEXT));
+    }
     busy = true;
     pin = "";
     int epoch = ++generation;
     request(
         "tv/view",
-        state,
+        body,
         data -> {
           if (generation != epoch) return;
           busy = false;
@@ -437,10 +478,7 @@ public final class TvActivity extends Activity {
       return;
     }
     if (overlay && stack.size() == videoDepth) {
-      restore();
-      hidePage();
-      applyPreferences();
-      player.play();
+      resumeVideo();
       return;
     }
     if (player != null && !overlay) {
@@ -502,6 +540,17 @@ public final class TvActivity extends Activity {
         put(state, "offset", 0);
         load();
         break;
+      case "resume":
+        if (player != null) resumeVideo();
+        else back();
+        break;
+      case "track":
+        if (player != null) {
+          int type = act.optString("kind").equals("audio") ? C.TRACK_TYPE_AUDIO : C.TRACK_TYPE_TEXT;
+          tracks.select(player, type, act.optInt("index"));
+          resumeVideo();
+        }
+        break;
       case "play":
         play(act);
         break;
@@ -525,11 +574,13 @@ public final class TvActivity extends Activity {
   }
 
   void change(String kind, String value) {
+    int epoch = ++generation;
     busy = true;
     request(
         "tv/change",
         obj("kind", kind, "value", value, "item", state.optString("item")),
         r -> {
+          if (epoch != generation) return;
           busy = false;
           if (r.optInt("_status") == 401) {
             expired();
@@ -540,12 +591,16 @@ public final class TvActivity extends Activity {
             return;
           }
           toast(r.optString("message"));
-          if (Arrays.asList("pin", "unlock", "clear", "read").contains(kind)) back();
+          if (kind.equals("unlock") && !r.optString("access").isEmpty()) {
+            privateAccess = r.optString("access");
+            navigate(obj("page", "1201"), "replace");
+          } else if (Arrays.asList("pin", "unlock", "clear", "read").contains(kind)) back();
           else load();
         });
   }
 
   void clearSession() {
+    lockPrivate();
     token = "";
     DeviceSession.clear(this);
   }
@@ -674,6 +729,12 @@ public final class TvActivity extends Activity {
     canvas.setBackgroundColor(0xff09090b);
   }
 
+  void resumeVideo() {
+    restore();
+    hidePage();
+    player.play();
+  }
+
   void play(JSONObject action) {
     if (token.isEmpty()) {
       link();
@@ -686,13 +747,22 @@ public final class TvActivity extends Activity {
     }
     int epoch = ++generation;
     busy = true;
-    toast("Preparando vídeo HD…");
+    String stream = action.optString("stream");
+    boolean live = "live".equals(stream);
+    toast(live ? "Conectando con el canal…" : "Preparando vídeo HD…");
+    String route = stream.isEmpty() ? "playback/" : "tv/playback/" + stream + "/";
     request(
-        "playback/" + action.optString("item"),
-        obj("episode", action.optInt("episode", 1), "quality", "720"),
+        route + action.optString("item"),
+        stream.isEmpty() ? obj("episode", action.optInt("episode", 1), "quality", "720")
+                         : obj("access", privateAccess),
         r -> {
           if (generation != epoch) return;
           busy = false;
+          if (r.optInt("_status") == 403 && !stream.isEmpty()) {
+            leavePrivate();
+            toast("Vuelve a verificar el PIN");
+            return;
+          }
           if (r.optInt("_status") == 401 || r.optInt("_status") == 403) {
             clearSession();
             link();
@@ -700,7 +770,7 @@ public final class TvActivity extends Activity {
           }
           String path = r.optString("hlsH264");
           if (!path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8")) {
-            toast("No se pudo iniciar el vídeo.");
+            toast(live ? "Canal temporalmente no disponible" : "No se pudo iniciar el vídeo.");
             return;
           }
           playing = action;
@@ -727,14 +797,16 @@ public final class TvActivity extends Activity {
           video.setVisibility(View.VISIBLE);
           hidePage();
           applyPreferences();
-          player.setMediaItem(MediaItem.fromUri(HOST + path), action.optLong("start", 0) * 1000L);
+          MediaItem media = MediaItem.fromUri(HOST + path);
+          if (live) player.setMediaItem(media);
+          else player.setMediaItem(media, action.optLong("start", 0) * 1000L);
           player.prepare();
           player.play();
         });
   }
 
   void report() {
-    if (player == null || playing == null || player.getDuration() <= 0 || token.isEmpty()) return;
+    if (player == null || playing == null || playing.has("stream") || player.getDuration() <= 0 || token.isEmpty()) return;
     request(
         "tv/change",
         obj(
@@ -806,7 +878,7 @@ public final class TvActivity extends Activity {
         navigate(
             obj(
                 "page",
-                "0408",
+                playing.has("stream") ? "0409" : "0408",
                 "item",
                 playing.optString("item"),
                 "episode",
@@ -823,6 +895,8 @@ public final class TvActivity extends Activity {
       return true;
     }
     if (code == 82) {
+      if (overlay) { resumeVideo(); return true; }
+      if (!privateAccess.isEmpty()) { leavePrivate(); return true; }
       navigate(obj("page", "0801"), "go");
       return true;
     }
@@ -864,6 +938,7 @@ public final class TvActivity extends Activity {
   @Override
   protected void onStop() {
     ui.removeCallbacks(pulse);
+    if (!privateAccess.isEmpty()) leavePrivate();
     if (player != null) {
       report();
       player.pause();

@@ -28,7 +28,7 @@ Inicia `python -m uvicorn xstream.main:app --host 127.0.0.1 --port 8090` desde `
 
 ## Clientes y publicación
 
-Consulta el [contrato vigente de TV, sesiones y dispositivos](docs/TV-04.md), la [instalación en Roku](apps/roku/README.md) y la [compilación de Android TV](apps/android-tv/README.md). El registro en la PWA requiere activación y un plan del administrador. La cámara de la PWA escanea el código de cada televisor. El navegador no necesita introducir claves del panel.
+Consulta el [contrato vigente de TV, sesiones y dispositivos](docs/TV-05.md), la [instalación en Roku](apps/roku/README.md) y la [compilación de Android TV](apps/android-tv/README.md). El registro en la PWA requiere activación y un plan del administrador. La cámara de la PWA escanea el código de cada televisor. El navegador no necesita introducir claves del panel.
 
 Publica `apps/pwa/dist` en la raíz de HTTPS. La aplicación usa `/api/v1` y el manifiesto protegido `/hls_h264/`. Conserva el origen de medios solo en la red privada. El proxy debe bloquear las rutas antiguas de vídeo. Revisa `deploy/Caddyfile` y `deploy/xstream-platform-api-v04.service`.
 

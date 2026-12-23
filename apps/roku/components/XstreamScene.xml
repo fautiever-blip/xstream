@@ -5,6 +5,7 @@
     <Rectangle width="1920" height="1080" color="0x09090BFF"/>
     <Video enableUI="false" id="video" width="1920" height="1080" visible="false"/>
     <Group id="transport" visible="false"/>
+    <Timer id="privacyTimer" duration="900"/>
     <Timer id="tick" repeat="true" duration="1"/>
     <Group id="page"/>
     <Group id="outline"/>

@@ -24,6 +24,9 @@ sub init()
     m.focus = ""
     m.last = ""
     m.pin = ""
+    m.privateAccess = ""
+    m.privacyTimer = m.top.findNode("privacyTimer")
+    m.privacyTimer.observeField("fire","privateTimeout")
     m.videoMode = false
     m.overlay = false
     m.video.observeField("state","videoChanged")
@@ -186,10 +189,95 @@ sub hideNotice()
     clear(m.notice)
 end sub
 
+sub lockPrivate()
+    if m.privateAccess = "" then return
+    callApi("lock","/api/v1/tv/lock","locked",{access:m.privateAccess},m.key)
+    m.privateAccess = ""
+    m.privacyTimer.control = "stop"
+    clear(m.page)
+    clear(m.outline)
+end sub
+
+sub locked(event)
+    m.reqs.lock = invalid
+end sub
+
+sub privateTimeout()
+    if m.privateAccess = "" or m.videoMode then return
+    if m.busy
+        m.privacyTimer.control = "start"
+        return
+    end if
+    navigate({op:"home",state:{page:"0202"}})
+end sub
+
+function trackTitle(track, isAudio, number) as String
+    code = LCase(text(track.Language))
+    languages = {spa:"Español",es:"Español",eng:"Inglés",en:"Inglés",por:"Portugués",pt:"Portugués",fra:"Francés",fre:"Francés",ita:"Italiano",deu:"Alemán",jpn:"Japonés",kor:"Coreano"}
+    title = text(track.Description)
+    if isAudio then title = text(track.Name)
+    if languages[code] <> invalid
+        title = languages[code]
+    else if title = "" and code <> "und"
+        title = code
+    end if
+    if title = "" then title = "Pista"
+    return number.toStr() + " · " + left(title,70)
+end function
+
+sub describeTracks(body)
+    m.audioIds = []
+    m.subtitleIds = []
+    body.audio = []
+    body.subtitles = []
+    for each tr in m.video.availableAudioTracks
+        id = text(tr.Track)
+        if id <> "" and m.audioIds.count() < 128
+            m.audioIds.push(id)
+            body.audio.push({name:trackTitle(tr,true,m.audioIds.count()),selected:(id=m.video.currentAudioTrack)})
+        end if
+    end for
+    for each tr in m.video.availableSubtitleTracks
+        id = text(tr.TrackName)
+        if id <> "" and m.subtitleIds.count() < 128
+            m.subtitleIds.push(id)
+            enabled = LCase(m.video.globalCaptionMode) <> "off" and id=m.video.currentSubtitleTrack
+            body.subtitles.push({name:trackTitle(tr,false,m.subtitleIds.count()),selected:enabled})
+        end if
+    end for
+end sub
+
+sub chooseTrack(act)
+    if not m.videoMode then return
+    if act.kind="audio"
+        if act.index>=0 and act.index<m.audioIds.count() then m.video.audioTrack=m.audioIds[act.index]
+    else
+        if m.originalCaptions=invalid then m.originalCaptions=m.video.globalCaptionMode
+        if act.index=-1
+            m.video.globalCaptionMode="Off"
+        else if act.index>=0 and act.index<m.subtitleIds.count()
+            m.video.subtitleTrack=m.subtitleIds[act.index]
+            m.video.globalCaptionMode="On"
+        end if
+    end if
+    resumeVideo()
+end sub
+
 sub loadView()
     m.pin = ""
     m.busy = true
-    callApi("view","/api/v1/tv/view","loaded",m.state,m.key)
+    body = {}
+    body.append(m.state)
+    body.client = 5
+    if m.state.page="1201" or m.state.page="1202"
+        body.access = m.privateAccess
+        m.privacyTimer.control = "stop"
+        m.privacyTimer.control = "start"
+    else if not m.overlay
+        lockPrivate()
+    end if
+    if m.videoMode and (m.state.page="0409" or m.state.page="0509") then describeTracks(body)
+    callApi("view","/api/v1/tv/view","loaded",body,m.key)
 end sub
 
 sub loaded(event)
@@ -338,6 +426,10 @@ sub execute(act)
         previous()
     else if op = "link"
         linkRoku()
+    else if op = "track"
+        chooseTrack(act)
+    else if op = "resume"
+        resumeVideo()
     else if op = "play"
         startVideo(act)
     else if op = "logout"
@@ -388,6 +480,7 @@ sub saveChange(kind,value)
 end sub
 
 sub eraseDevice()
+    lockPrivate()
     m.registry.delete("deviceKey")
     m.registry.flush()
     m.key = ""
@@ -408,7 +501,10 @@ sub saved(event)
         toast(msg)
     else
         toast(text(r.data.message))
-        if m.saveKind="pin" or m.saveKind="unlock" or m.saveKind="clear" or m.saveKind="read"
+        if m.saveKind="unlock" and text(r.data.access)<>""
+            m.privateAccess = r.data.access
+            navigate({op:"replace",state:{page:"1201"}})
+        else if m.saveKind="pin" or m.saveKind="unlock" or m.saveKind="clear" or m.saveKind="read"
             previous()
         else
             loadView()
@@ -431,8 +527,17 @@ sub startVideo(act)
     end if
     m.playing = act
     m.busy = true
-    toast("Preparando vídeo HD…")
-    callApi("play","/api/v1/playback/"+act.item,"playLoaded",{episode:act.episode,quality:"720"},m.key)
+    m.isLive = text(act.stream)="live"
+    if m.isLive
+        toast("Conectando con el canal…")
+    else
+        toast("Preparando vídeo HD…")
+    end if
+    if text(act.stream)<>""
+        callApi("play","/api/v1/tv/playback/"+act.stream+"/"+act.item,"playLoaded",{access:m.privateAccess},m.key)
+    else
+        callApi("play","/api/v1/playback/"+act.item,"playLoaded",{episode:act.episode,quality:"720"},m.key)
+    end if
 end sub
 
 sub playLoaded(event)
@@ -440,6 +545,11 @@ sub playLoaded(event)
     m.busy = false
     r = event.getData()
     if m.playing = invalid then return
+    if r.status=403 and text(m.playing.stream)<>""
+        navigate({op:"home",state:{page:"0202"}})
+        toast("Vuelve a verificar el PIN")
+        return
+    end if
     if r.status=401 or r.status=403
         eraseDevice()
         linkRoku()
@@ -459,7 +569,11 @@ sub playLoaded(event)
     stream.url = m.origin+path
     stream.streamFormat = "hls"
     stream.title = m.playing.name
-    stream.playStart = m.playing.start
+    if m.isLive
+        stream.live = true
+    else
+        stream.playStart = m.playing.start
+    end if
     m.video.content = stream
     m.video.visible = true
     m.videoMode = true
@@ -490,6 +604,7 @@ sub videoChanged()
 end sub
 
 sub optionsVideo(dest = "0408")
+    if text(m.playing.stream)<>"" then dest="0409"
     m.transport.visible = false
     m.video.control = "pause"
     m.video.setFocus(false)
@@ -529,6 +644,10 @@ sub closeVideo()
     progress()
     restoreDetail()
     m.videoMode = false
+    if m.originalCaptions<>invalid
+        m.video.globalCaptionMode=m.originalCaptions
+        m.originalCaptions=invalid
+    end if
     m.video.control = "stop"
     m.video.visible = false
     m.video.setFocus(false)
@@ -544,6 +663,7 @@ end sub
 
 sub progress()
     if m.playing = invalid or m.video.position < 1 then return
+    if text(m.playing.stream)<>"" then return
     body = {kind:"progress",item:m.playing.item,episode:m.playing.episode,position:int(m.video.position),duration:int(m.video.duration)}
     callApi("progress","/api/v1/tv/change","progressSent",body,m.key)
 end sub
@@ -595,6 +715,13 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     end if
     if key="back" then return previous()
     if key="options"
+        if m.overlay
+            resumeVideo()
+            return true
+        else if m.privateAccess<>""
+            navigate({op:"home",state:{page:"0202"}})
+            return true
+        end if
         navigate({op:"go",state:{page:"0801"}})
         return true
     end if
@@ -640,6 +767,12 @@ sub drawTransport()
     m.timeout = 6
     image(m.transport,"pkg:/images/gradient.png",0,370,1920,710,"scaleToFill")
     label(m.transport,m.playing.name,192,653,1536,74,54,"Sora-Bold")
+    if m.isLive
+        shape(m.transport,192,763,168,57,"0xD60836FF")
+        label(m.transport,"EN VIVO",214,773,147,45,27,"DMSans-Bold")
+        label(m.transport,"OK   Audio y subtítulos      Atrás   Volver a la guía",192,867,1500,60,32,"DMSans-SemiBold")
+        return
+    end if
     m.nowLabel = label(m.transport,"",192,760,164,48,30,"DMSans-SemiBold")
     m.endLabel = label(m.transport,"",1581,760,171,48,30,"DMSans-SemiBold")
     shape(m.transport,369,779,1182,9,"0xFFFFFF65")
@@ -664,6 +797,7 @@ sub drawTransport()
 end sub
 
 sub updateTransport()
+    if m.isLive then return
     duration = m.video.duration
     currentPosition = m.video.position
     if duration < 0 then duration = 0
@@ -687,6 +821,16 @@ end sub
 function videoKey(key) as Boolean
     if key="back"
         closeVideo()
+        return true
+    end if
+    if m.isLive
+        if key="options" or (key="OK" and m.transport.visible)
+            optionsVideo("0409")
+        else if key="down"
+            m.transport.visible=false
+        else
+            drawTransport()
+        end if
         return true
     end if
     if key="options"
