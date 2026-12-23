@@ -1,38 +1,73 @@
 <!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#09090b"><title>Administración · Xstream</title>
-<link rel="icon" href="/brand-assets/symbol.svg"><link rel="stylesheet" href="/admin/panel.css">
-<script type="module" src="/admin/panel.js"></script></head>
-<body><header><img src="/brand-assets/logo.svg" alt="Xstream"><span>Administración</span><button class="secondary" id="logout" hidden>Cerrar sesión</button></header>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09090b">
+  <title>Administración · Xstream</title>
+  <link rel="icon" href="/brand-assets/symbol.svg">
+  <link rel="stylesheet" href="/admin/panel.css">
+  <link rel="stylesheet" href="/admin/views.css">
+  <script type="module" src="/admin/panel.js"></script>
+</head>
+<body>
 <main>
-<section id="signin" class="signin"><h1>Acceso al panel</h1><form id="login">
-<label for="key">Clave de administración</label><input id="key" name="key" type="password" autocomplete="off" required minlength="8"><button>Entrar</button></form></section>
-<div id="panel" hidden>
-<div class="admin-shell">
-<aside class="sidebar">
-<nav aria-label="Panel">
-<a href="#inicio" data-tab="inicio">Inicio</a>
-<a href="#analytics" data-tab="analytics">Analytics</a>
-<a href="#usuarios" data-tab="usuarios">Usuarios</a>
-<a href="#dispositivos" data-tab="dispositivos">Dispositivos</a>
-<a href="#catalogo" data-tab="catalogo">Catálogo</a>
-<a href="#peliculas" data-tab="peliculas">Películas</a>
-<a href="#series" data-tab="series">Series</a>
-<a href="#animados" data-tab="animados">Animados</a>
-</nav></aside>
-<div class="workspace">
-<div class="intro"><h1 id="view-title">Inicio</h1><p id="sync"></p></div>
-<section id="inicio" class="admin-view"><h2>Resumen</h2><div class="metrics">
-<article><small>Títulos del catálogo</small><strong id="summary-catalog">—</strong></article>
-<article><small>Usuarios</small><strong id="summary-users">—</strong></article>
-<article><small>Dispositivos vinculados</small><strong id="summary-devices">—</strong></article>
-</div></section>
-<section id="analytics" class="admin-view" hidden><h2>Actividad</h2><div class="metrics">
-<article><small>Dispositivos activos · 2 min</small><strong id="active">—</strong></article>
-<article><small>Inicios de reproducción · 30 min</small><strong id="plays">—</strong></article>
-<article><small>Tiempo medio al primer fotograma</small><strong id="startup">—</strong></article>
-<article><small>Usuarios activos en GA4 · 30 min</small><strong id="ga">—</strong></article>
-</div><p id="ga-status"></p></section>
+  <section id="signin" class="signin">
+    <div class="access">
+      <div class="brand"><img src="/brand-assets/logo.svg" alt="Xstream"><span>Administración</span></div>
+      <div class="credentials">
+        <h1>Acceso al panel</h1>
+        <p>Ingresa tu clave de administración para continuar.</p>
+        <form id="login" method="post">
+          <label for="key">Clave de administración</label>
+          <div class="password"><span data-icon="key"></span>
+            <input id="key" name="key" type="password" placeholder="Escribe tu clave" autocomplete="off" required minlength="8">
+            <button type="button" id="reveal" aria-label="Mostrar clave" class="ghost square" data-icon="eye"></button>
+          </div>
+          <button type="submit">Entrar al panel <span data-icon="arrow-right"></span></button>
+        </form>
+        <button id="two-factor" class="ghost"><span data-icon="fingerprint"></span>Vista previa de verificación 2FA</button>
+      </div>
+      <small class="restricted"><span data-icon="lock"></span>Acceso exclusivo para el equipo de Xstream</small>
+    </div>
+    <div class="cinema">
+      <img id="still" src="/admin/art/wide1.webp" alt="">
+      <div class="film-caption"><div><small>En Xstream</small><strong id="film">The Batman</strong></div><div id="slides"></div></div>
+    </div>
+  </section>
+  <div id="panel" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><img src="/brand-assets/logo.svg" alt="Xstream"><button id="close-menu" class="ghost square" data-icon="x" aria-label="Cerrar menú"></button></div>
+      <nav aria-label="Panel"></nav>
+      <button id="logout" class="ghost"><span data-icon="sign-out"></span>Cerrar sesión</button>
+    </aside>
+    <button id="scrim" aria-label="Ocultar navegación" tabindex="-1"></button>
+    <div class="workspace">
+      <header>
+        <button class="ghost square" id="menu" aria-expanded="false" aria-controls="sidebar" data-icon="squares-four" aria-label="Abrir menú"></button>
+        <img class="mobile-logo" src="/brand-assets/logo.svg" alt="Xstream">
+        <div class="crumb">Administración <span data-icon="caret-right"></span><span id="group"></span></div>
+        <button id="find" class="secondary" aria-label="Buscar sección"><span data-icon="magnifying-glass"></span><span>Buscar sección</span><kbd>Ctrl K</kbd></button>
+        <a href="#equipo" aria-label="Equipo y acceso" title="Equipo y acceso" data-icon="user-circle"></a>
+      </header>
+      <div class="content">
+        <div class="intro"><h1 id="view-title" tabindex="-1">Inicio</h1><small id="sync"></small>
+          <span class="preview" hidden><span data-icon="eye"></span>Vista previa · Datos de ejemplo</span>
+        </div>
+        <section id="inicio" class="admin-view stack">
+          <div class="metrics">
+            <article><div class="line"><small>Títulos del catálogo</small><span data-icon="film-strip"></span></div><strong id="summary-catalog">—</strong><a href="#catalogo">Ver catálogo <span data-icon="arrow-right"></span></a></article>
+            <article><div class="line"><small>Usuarios</small><span data-icon="users"></span></div><strong id="summary-users">—</strong><a href="#usuarios">Gestionar usuarios <span data-icon="arrow-right"></span></a></article>
+            <article><div class="line"><small>Dispositivos vinculados</small><span data-icon="devices"></span></div><strong id="summary-devices">—</strong><a href="#dispositivos">Ver dispositivos <span data-icon="arrow-right"></span></a></article>
+          </div>
+          <div id="home"></div>
+        </section>
+        <section id="analytics" class="admin-view" hidden><h2>Actividad</h2><div class="metrics">
+          <article><small>Dispositivos activos · 2 min</small><strong id="active">—</strong></article>
+          <article><small>Inicios de reproducción · 30 min</small><strong id="plays">—</strong></article>
+          <article><small>Tiempo medio al primer fotograma</small><strong id="startup">—</strong></article>
+          <article><small>Usuarios activos en GA4 · 30 min</small><strong id="ga">—</strong></article>
+        </div><p id="ga-status"></p></section>
 <section id="usuarios" class="admin-view" hidden><h2>Usuarios y suscripciones</h2>
 <form id="user" class="fields"><input name="name" aria-label="Nombre de usuario" placeholder="Nombre del usuario" required maxlength="80"><button>Añadir usuario</button></form>
 <div id="user-list" class="list"></div></section>
@@ -50,5 +85,14 @@
 <button>Buscar</button></form>
 <p id="catalog-status" role="status"></p><div id="titles" class="list"></div>
 <div class="pagination"><button id="previous-page" class="secondary" type="button">Anterior</button><button id="next-page" class="secondary" type="button">Siguiente</button></div>
-</section></div></div></div><div id="message" role="status" aria-live="polite"></div>
-</main></body></html>
+
+        </section>
+        <section id="preview" class="admin-view stack" hidden></section>
+      </div>
+    </div>
+  </div>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <div id="message" role="status" aria-live="polite"></div>
+</main>
+</body>
+</html>

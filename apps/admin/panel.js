@@ -1,3 +1,9 @@
+import { setupNav, navigate, sections } from './navigation.js'
+import { setupPreview } from './preview.js'
+import { home } from './operations.js'
+
+setupPreview(notify)
+setupNav()
 const $ = (selector) => document.querySelector(selector)
 let key = ''
 let snapshot
@@ -60,6 +66,7 @@ async function refresh(render = false) {
   if (!key || key !== generation) return
   snapshot = data
   const { local, users, devices } = snapshot
+  if (render || tab === 'inicio') $('#home').innerHTML = home(snapshot)
   $('#summary-users').textContent = users.length
   $('#summary-devices').textContent = devices.length
   $('#active').textContent = local.devicesActive2m
@@ -130,7 +137,7 @@ function submit(selector, callback) {
   $(selector).addEventListener('submit', async event => {
     event.preventDefault()
     const form = event.currentTarget
-    const button = form.querySelector('button')
+    const button = form.querySelector('button:not([type=button])')
     button.disabled = true
     try { await callback(Object.fromEntries(new FormData(form)), form) }
     catch (error) { notify(error.message, true) }
@@ -141,6 +148,7 @@ submit('#login', async (data, form) => {
   key = data.key
   try { await refresh(true) } catch (error) { key = ''; throw error }
   form.reset()
+  if ($('#key').type === 'text') $('#reveal').click()
   $('#signin').hidden = true
   $('#panel').hidden = false
   $('#logout').hidden = false
@@ -161,11 +169,6 @@ submit('#device', async data => {
   await refresh(true)
   notify('Dispositivo vinculado')
 })
-const sections = {
-  inicio: 'Inicio', analytics: 'Analytics', usuarios: 'Usuarios',
-  dispositivos: 'Dispositivos', catalogo: 'Catálogo', peliculas: 'Películas',
-  series: 'Series', animados: 'Animados',
-}
 const categories = { catalogo: '', peliculas: 'movie', series: 'teleplay', animados: '' }
 let tab = 'inicio'
 let pageOffset = 0
@@ -188,14 +191,11 @@ async function loadFilters() {
 }
 function showTab() {
   tab = Object.hasOwn(sections, location.hash.slice(1)) ? location.hash.slice(1) : 'inicio'
-  $('#view-title').textContent = sections[tab]
+  if (tab === 'inicio' && snapshot) $('#home').innerHTML = home(snapshot)
+  const demo = navigate(tab)
   const isCatalog = Object.hasOwn(categories, tab)
   for (const section of document.querySelectorAll('.admin-view')) {
-    section.hidden = section.id !== (isCatalog ? 'catalogo' : tab)
-  }
-  for (const link of document.querySelectorAll('.sidebar a')) {
-    if (link.dataset.tab === tab) link.setAttribute('aria-current', 'page')
-    else link.removeAttribute('aria-current')
+    section.hidden = section.id !== (demo ? 'preview' : isCatalog ? 'catalogo' : tab)
   }
   if (isCatalog && key) {
     pageOffset = 0
@@ -237,6 +237,12 @@ function hideKey() {
 $('#hide-key').addEventListener('click', hideKey)
 $('#logout').addEventListener('click', () => {
   clearInterval(timer)
+  $('#panel').classList.remove('open')
+  $('.workspace').inert = false
+  $('#menu').setAttribute('aria-expanded', 'false')
+  $('#preview').replaceChildren()
+  $('#home').replaceChildren()
+  document.title = 'Administración · Xstream'
   key = ''
   snapshot = undefined
   hideKey()
