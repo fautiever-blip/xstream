@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import urllib.parse
-import urllib.request
+from .media import probe
 
 from . import config
 from .catalog import get_catalog
@@ -173,14 +173,8 @@ def media_probe(session: dict) -> bool:
         h = dict(session.get("headers") or {})
         h.setdefault("User-Agent", "xuper/50200")
         h["Range"] = "bytes=0-187"
-        req = urllib.request.Request(url, headers=h)
-        r = urllib.request.urlopen(req, timeout=8)
-        b = r.read(64)
-        try:
-            r.close()
-        except Exception:
-            pass
-        return r.status in (200, 206) and b[:1] == b"\x47"
+        status, data = probe(url, h, 8, 64)
+        return status in (200, 206) and data[:1] == b"\x47"
     except Exception:
         return False
 
@@ -247,14 +241,7 @@ def _http_get(url, headers=None, rng=None, timeout=20, max_bytes=None):
     h.setdefault("User-Agent", "Ranger/4.9.4-17294ac0")
     if rng:
         h["Range"] = rng
-    req = urllib.request.Request(url, headers=h)
-    r = urllib.request.urlopen(req, timeout=timeout)
-    data = r.read() if max_bytes is None else r.read(max_bytes)
-    try:
-        r.close()
-    except Exception:
-        pass
-    return getattr(r, "status", 200), data
+    return probe(url, h, timeout, max_bytes)
 
 
 def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: str) -> dict:

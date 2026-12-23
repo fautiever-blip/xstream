@@ -10,7 +10,6 @@ import gzip
 import json
 import sys
 import time
-import urllib.parse
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -37,9 +36,11 @@ from .live_resolver import (  # noqa: E402
     refresh_live_session,
     resolve_and_store_live,
     rewrite_live_playlist,
+    valid_live_session,
+    resolve_segment,
     signed_headers,
 )
-from .media import MediaClient  # noqa: E402
+from .media import MediaClient, MediaPolicyError, read_bounded  # noqa: E402
 from .player import Player  # noqa: E402
 from .resolver import (  # noqa: E402
     NotFoundError,
@@ -185,6 +186,11 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Xuper Backend", lifespan=lifespan)
+
+@app.exception_handler(MediaPolicyError)
+async def media_policy_error(request: Request, exc: MediaPolicyError):
+    return Response(status_code=502, headers={"Cache-Control": "no-store"})
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -454,22 +460,24 @@ async def live_detail(request: Request, channel_code: str):
 @app.get("/live_proxy/{session_id}.m3u8")
 async def live_proxy_playlist(session_id: str, request: Request):
     s = get_store().get(session_id)
-    if not s:
-        return err(request, "sesión de directo no encontrada; llama /api/live/play/<channelCode>", 404)
+    if not valid_live_session(s, session_id):
+        return Response(status_code=404)
     headers = signed_headers(s)
     resp = await get_media().open_stream(s["mediaUrl"], headers)
     if resp.status in (401, 403, 409):
         # señal/edge invalidado antes de tiempo: re-resolver y reintentar una vez
         await resp.release()
         s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
-        if s2:
-            resp = await get_media().open_stream(s2["mediaUrl"], signed_headers(s2))
+        if not valid_live_session(s2, session_id):
+            return Response(status_code=502)
+        s = s2
+        resp = await get_media().open_stream(s["mediaUrl"], signed_headers(s))
     if resp.status not in (200, 206):
         await resp.release()
         return Response(status_code=502)
-    body = await resp.read()
-    await resp.release()
-    body = rewrite_live_playlist(body, session_id, s.get("baseUrl") or "")
+    async with resp:
+        body = await read_bounded(resp, 256 * 1024)
+    body = rewrite_live_playlist(body, session_id, s)
     return Response(
         content=body,
         media_type="application/vnd.apple.mpegurl",
@@ -479,53 +487,24 @@ async def live_proxy_playlist(session_id: str, request: Request):
 
 @app.get("/live_proxy/{session_id}.ts")
 async def live_proxy_ts(session_id: str, request: Request):
-    s = get_store().get(session_id)
-    if not s:
-        return err(request, "sesión de directo no encontrada; llama /api/live/play/<channelCode>", 404)
-    if s.get("isHls"):
-        # El directo del CDN es HLS por segmentos; no hay TS continuo aguas arriba.
-        return err(request, "TS continuo no disponible para directo; usa el HLS: /live_proxy/<sessionId>.m3u8", 400)
-    rng = request.headers.get("range")
-    headers = signed_headers(s)
-    resp = await get_media().open_stream(s["mediaUrl"], headers, rng)
-    if resp.status in (401, 403, 409):
-        await resp.release()
-        s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
-        if s2:
-            resp = await get_media().open_stream(s2["mediaUrl"], signed_headers(s2), rng)
-    if resp.status not in (200, 206):
-        await resp.release()
-        return Response(status_code=502)
-    out = {
-        "Content-Type": resp.headers.get("Content-Type", "video/MP2T"),
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "no-store",
-    }
-    cl = resp.headers.get("Content-Length")
-    if cl:
-        out["Content-Length"] = cl
-    cr = resp.headers.get("Content-Range")
-    if cr:
-        out["Content-Range"] = cr
-    return StreamingResponse(_stream(resp), status_code=resp.status, headers=out)
+    # Only HLS is supported. Never let the live transport proxy a VOD session.
+    return Response(status_code=404)
 
 
 @app.get("/live_proxy/{session_id}/{seg_path:path}")
 async def live_proxy_segment(session_id: str, seg_path: str, request: Request):
     s = get_store().get(session_id)
-    if not s:
+    seg_url = resolve_segment(s, session_id, seg_path)
+    if not seg_url:
         return Response(status_code=404)
-    seg_url = urllib.parse.unquote(seg_path)
-    if not seg_url.startswith("http"):
-        return Response(status_code=400)
     headers = signed_headers(s)
     resp = await get_media().open_stream(seg_url, headers, request.headers.get("range"))
     if resp.status in (401, 403, 409):
         await resp.release()
         s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
-        if s2:
-            headers = signed_headers(s2)
-            resp = await get_media().open_stream(seg_url, headers, request.headers.get("range"))
+        if not resolve_segment(s2, session_id, seg_path):
+            return Response(status_code=502)
+        resp = await get_media().open_stream(seg_url, signed_headers(s2), request.headers.get("range"))
     if resp.status not in (200, 206):
         await resp.release()
         return Response(status_code=502)

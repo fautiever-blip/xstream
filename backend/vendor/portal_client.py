@@ -41,8 +41,18 @@ HOSTS = [
 ]
 SEED_URL = "https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/seeds/seeds.json"
 SSL_CTX = ssl.create_default_context()
-SSL_CTX.check_hostname = False
-SSL_CTX.verify_mode = ssl.CERT_NONE
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Preserve platform certificate and hostname verification. Never forward portal
+# credentials to another location or downgrade the connection on a redirect.
+_PORTAL = urllib.request.build_opener(
+    _NoRedirect(), urllib.request.HTTPSHandler(context=SSL_CTX)
+)
 
 # Rutas por defecto (sobreescribibles con configure()).
 SEEDS_FILE = os.environ.get("XSTREAM_SEEDS_CACHE") or os.path.join(
@@ -52,13 +62,24 @@ VIP_FILE = os.environ.get("XSTREAM_VIP_SESSION") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "vip_session.json"
 )
 
-# Credenciales VIP por defecto: NO se versionan. En el despliegue real viven en
-# ``data/private/vip_session.json`` (``XSTREAM_VIP_SESSION``). Déjalas vacías en
-# el repo: el backend funciona sin VIP con las semillas anónimas del pool.
-VIP_DEFAULT_EMAIL = ""
-VIP_DEFAULT_PASSWORD = ""
-VIP_DEFAULT_SN = ""
-VIP_DEFAULT_USER_ID = ""
+# Optional provider defaults are mounted by systemd, never included in source.
+def _provider_defaults():
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    if directory:
+        try:
+            with open(os.path.join(directory, "provider.json"), encoding="utf-8") as stream:
+                return json.load(stream)
+        except FileNotFoundError:
+            pass
+    return {}
+
+
+_defaults = _provider_defaults()
+VIP_DEFAULT_EMAIL = _defaults.get("VIP_DEFAULT_EMAIL", "")
+VIP_DEFAULT_PASSWORD = _defaults.get("VIP_DEFAULT_PASSWORD", "")
+VIP_DEFAULT_SN = _defaults.get("VIP_DEFAULT_SN", "")
+VIP_DEFAULT_USER_ID = _defaults.get("VIP_DEFAULT_USER_ID", "")
+del _defaults
 
 _vip_lock = threading.RLock()
 _vip_cache: dict = {"at": 0.0, "session": None, "jwtExp": 0}
@@ -103,7 +124,7 @@ def load_seeds(force: bool = False) -> list:
         except Exception:
             pass
     try:
-        r = urllib.request.urlopen(SEED_URL, timeout=20)
+        r = _PORTAL.open(SEED_URL, timeout=20)
         o = json.loads(r.read().decode("utf-8"))
         seeds = [s for s in o.get("seeds", []) if int(s.get("exp", 0)) > now + 60]
         with open(SEEDS_FILE, "w", encoding="utf-8") as f:
@@ -172,7 +193,7 @@ class Session:
                 },
             )
             try:
-                r = urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX)
+                r = _PORTAL.open(req, timeout=timeout)
                 raw = r.read().decode("utf-8", "replace")
                 o = json.loads(raw)
             except Exception as e:  # noqa: BLE001 - se rota de host
@@ -241,7 +262,7 @@ def call_no_session(endpoint: str, fields: dict, timeout: int = 20, host: str | 
             },
         )
         try:
-            r = urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX)
+            r = _PORTAL.open(req, timeout=timeout)
             o = json.loads(r.read().decode("utf-8", "replace"))
         except Exception as e:  # noqa: BLE001
             last = e

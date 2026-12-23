@@ -1,0 +1,10 @@
+[Unit]
+Description=Local Xstream media listener
+
+[Socket]
+ListenStream=127.0.0.1:80
+Service=xstream.service
+NoDelay=true
+
+[Install]
+WantedBy=sockets.target

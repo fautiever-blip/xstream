@@ -10,9 +10,13 @@ La sesión queda en ``SessionStore`` con ``sessionId = live_<channelCode>``.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+import os
+import re
+import secrets
 import time
 import urllib.parse
-import urllib.request
+from .media import MediaPolicyError, check_url, probe
 
 from . import config
 from .resolver import SingleFlight, portal_call, url_expiry
@@ -26,14 +30,7 @@ def _http_get(url, headers=None, rng=None, timeout=20, max_bytes=None):
     h.setdefault("User-Agent", portal_live.LIVE_UA)
     if rng:
         h["Range"] = rng
-    req = urllib.request.Request(url, headers=h)
-    r = urllib.request.urlopen(req, timeout=timeout)
-    data = r.read() if max_bytes is None else r.read(max_bytes)
-    try:
-        r.close()
-    except Exception:
-        pass
-    return getattr(r, "status", 200), data
+    return probe(url, h, timeout, max_bytes)
 
 
 def resolve_live(channel_code: str, title: str | None = None) -> dict:
@@ -189,18 +186,93 @@ async def refresh_live_session(store, channel_code: str, title: str | None = Non
 # --------------------------------------------------------------------------- #
 # Proxy HLS del directo
 # --------------------------------------------------------------------------- #
-def rewrite_live_playlist(body: bytes, sid: str, base_url: str) -> bytes:
-    text = body.decode("utf-8", "replace")
+# Only playlist-issued opaque handles reach the segment endpoint. Neither an
+# HTTP path parameter nor the client-facing playlist can carry a destination.
+_segments = OrderedDict()
+_handles = {}
+_SEGMENT_TTL = 180
+_MAX_SEGMENTS = 16384
+
+
+def valid_live_session(s, sid):
+    if not s or not sid.startswith(LIVE_SESSION_PREFIX) or sid != s.get("sessionId"):
+        return False
+    code = str(s.get("channelCode") or "").strip()
+    if not code or sid != LIVE_SESSION_PREFIX + code or not s.get("isHls"):
+        return False
+    try:
+        parts = check_url(s.get("mediaUrl"))
+    except MediaPolicyError:
+        return False
+    return (parts.path.endswith(".m3u8") and parts.path.count("/") == 2
+            and parts.path.startswith("/live/")
+            and s.get("baseUrl") == parts._replace(path="/live", query="").geturl())
+
+
+def _segment_url(value, session):
+    if not value or value.startswith("//") or any(ch in value for ch in ("\\", "#", "%")):
+        raise MediaPolicyError("Segmento no válido")
+    if any(p in (".","..") for p in value.split("/")):
+        raise MediaPolicyError("Ruta de segmento no válida")
+    url = urllib.parse.urljoin(session["baseUrl"] + "/", value)
+    origin = check_url(session["mediaUrl"])
+    dest = check_url(url)
+    allowed = {h.strip().lower() for h in os.getenv("XSTREAM_LIVE_SEGMENT_HOSTS", "").split(",") if h.strip()}
+    if (dest.scheme != origin.scheme or (dest.netloc != origin.netloc and dest.hostname not in allowed)
+            or dest.query or dest.port != origin.port):
+        raise MediaPolicyError("Destino de segmento no permitido")
+    folder = origin.path.removesuffix(".m3u8") + "/"
+    if not dest.path.startswith(folder) or not re.fullmatch(r"[A-Za-z0-9._-]+\.ts", dest.path[len(folder):]):
+        raise MediaPolicyError("Segmento ajeno al canal")
+    return url
+
+
+def _issue(sid, url):
+    now = time.monotonic()
+    key = (sid, url)
+    while _segments:
+        oldest = next(iter(_segments))
+        end, pair = _segments[oldest]
+        if end > now and len(_segments) < _MAX_SEGMENTS:
+            break
+        del _segments[oldest]
+        del _handles[pair]
+    handle = _handles.get(key) or secrets.token_urlsafe(24)
+    _handles[key] = handle
+    _segments[handle] = (now + _SEGMENT_TTL, key)
+    _segments.move_to_end(handle)
+    return handle
+
+
+def resolve_segment(session, sid, handle):
+    if not valid_live_session(session, sid) or not re.fullmatch("[A-Za-z0-9_-]{32}", handle):
+        return None
+    issued = _segments.get(handle)
+    if not issued or issued[0] <= time.monotonic() or issued[1][0] != sid:
+        return None
+    try:
+        return _segment_url(issued[1][1], session)
+    except MediaPolicyError:
+        return None
+
+
+def rewrite_live_playlist(body: bytes, sid: str, session: dict) -> bytes:
+    if not valid_live_session(session, sid) or not body.startswith(b"#EXTM3U"):
+        raise MediaPolicyError("Lista de directo no válida")
     lines = []
-    for line in text.splitlines():
-        ls = line.rstrip("\r")
-        if ls and not ls.startswith("#") and not ls.startswith("/live_proxy/"):
-            seg = ls.strip()
-            if seg.startswith("http"):
-                enc = urllib.parse.quote(seg, safe="")
-            else:
-                enc = urllib.parse.quote(base_url + "/" + seg, safe="")
-            lines.append(f"/live_proxy/{sid}/{enc}")
-        else:
-            lines.append(ls)
+    count = 0
+    for raw in body.decode("utf-8", "replace").splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            if "URI=" in line.upper():
+                raise MediaPolicyError("Referencia externa no permitida")
+        elif line:
+            count += 1
+            if count > 256:
+                raise MediaPolicyError("Demasiados segmentos")
+            handle = _issue(sid, _segment_url(line, session))
+            line = f"/live_proxy/{sid}/{handle}"
+        lines.append(line)
+    if not count:
+        raise MediaPolicyError("Lista sin segmentos")
     return ("\n".join(lines) + "\n").encode("utf-8")

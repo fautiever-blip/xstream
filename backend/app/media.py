@@ -1,9 +1,109 @@
 """Proxy CDN asíncrono (aiohttp): sesión persistente, streaming por chunks y
 Range/206 correctos con corte si el cliente se desconecta.
 """
+
 from __future__ import annotations
 
+import asyncio
+import ipaddress
+import os
+import re
+import socket
+from urllib.parse import urlsplit
+
 import aiohttp
+from yarl import URL
+
+
+class MediaPolicyError(ValueError):
+    """The supplied location or upstream response violates the CDN policy."""
+
+
+def check_url(url: str):
+    if (
+        not isinstance(url, str)
+        or len(url) > 8192
+        or re.search(r"[\x00-\x20\x7f\\]", url)
+    ):
+        raise MediaPolicyError("URL de medios no válida")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError as exc:
+        raise MediaPolicyError("Origen de medios no válido") from exc
+    domains = [
+        d.strip().lower()
+        for d in os.getenv("XSTREAM_CDN_DOMAINS", "").split(",")
+        if d.strip()
+    ]
+    if (
+        parts.scheme not in ("http", "https")
+        or parts.username is not None
+        or parts.fragment
+        or not re.fullmatch(r"[a-z0-9.-]+", host)
+        or host.endswith(".")
+        or port not in (None, 443 if parts.scheme == "https" else 80)
+        or not parts.path.startswith(("/live/", "/vod/"))
+        or not re.fullmatch(r"/[a-zA-Z0-9._/-]+", parts.path)
+        or any(p in ("", ".", "..") for p in parts.path.split("/")[1:])
+        or (domains and not any(host == d or host.endswith("." + d) for d in domains))
+    ):
+        raise MediaPolicyError("Origen de medios no permitido")
+    return parts
+
+
+def public_socket(addr_info):
+    # Check the selected numeric destination, not a separate DNS lookup.
+    family, kind, proto, _, address = addr_info
+    ip = ipaddress.ip_address(address[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        raise OSError("Dirección de red no permitida")
+    return socket.socket(family, kind, proto)
+
+
+def validate_response(resp):
+    coding = resp.headers.getall("Content-Encoding", [])
+    if 300 <= resp.status < 400 or any(s.strip().lower() != "identity" for s in coding):
+        resp.close()
+        raise MediaPolicyError("Redirección o codificación inesperada del CDN")
+    return resp
+
+
+async def read_bounded(resp, limit):
+    data = bytearray()
+    async for chunk in resp.content.iter_chunked(65536):
+        if len(data) + len(chunk) > limit:
+            raise MediaPolicyError("Respuesta de medios demasiado grande")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def probe(url, headers, timeout, max_bytes=None):
+    """Sync resolver workers use the same connection policy as streaming."""
+
+    async def run():
+        client = MediaClient()
+        try:
+            async with asyncio.timeout(timeout):
+                resp = await client.open_stream(url, headers)
+                async with resp:
+                    if resp.status not in (200, 206):
+                        return resp.status, b""
+                    if max_bytes is not None:
+                        data = bytearray()
+                        async for chunk in resp.content.iter_chunked(max_bytes):
+                            data.extend(chunk[: max_bytes - len(data)])
+                            if len(data) >= max_bytes:
+                                break
+                        return resp.status, bytes(data)
+                    return resp.status, await read_bounded(resp, 16 * 1024 * 1024)
+        finally:
+            await client.close()
+
+    return asyncio.run(run())
+
 
 DEFAULT_UA = "xuper/50200"
 
@@ -15,12 +115,26 @@ class MediaClient:
 
     async def _get(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            timeout = aiohttp.ClientTimeout(total=120, connect=20, sock_connect=20, sock_read=120)
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            timeout = aiohttp.ClientTimeout(
+                total=120, connect=20, sock_connect=20, sock_read=120
+            )
+            self._session = aiohttp.ClientSession(
+                timeout=timeout,
+                auto_decompress=False,
+                trust_env=False,
+                connector=aiohttp.TCPConnector(socket_factory=public_socket),
+                cookie_jar=aiohttp.DummyCookieJar(),
+            )
         return self._session
 
     def _headers(self, headers: dict | None, extra: dict | None = None) -> dict:
-        h = dict(headers or {})
+        h = {
+            k: v
+            for k, v in (headers or {}).items()
+            if k.lower()
+            not in {"accept-encoding", "host", "proxy-authorization", "cookie"}
+        }
+        h["Accept-Encoding"] = "identity"
         h.setdefault("User-Agent", DEFAULT_UA)
         if extra:
             h.update(extra)
@@ -38,7 +152,11 @@ class MediaClient:
         h = self._headers(headers, {"Range": f"bytes={start}-{end}"})
         s = await self._get()
         t = aiohttp.ClientTimeout(total=timeout)
-        async with s.get(url, headers=h, timeout=t) as resp:
+        check_url(url)
+        async with s.get(
+            URL(url, encoded=True), headers=h, timeout=t, allow_redirects=False
+        ) as resp:
+            validate_response(resp)
             if resp.status not in (200, 206):
                 raise RuntimeError(f"CDN status {resp.status}")
             data = await resp.read()
@@ -52,7 +170,10 @@ class MediaClient:
         if range_header:
             h["Range"] = range_header
         s = await self._get()
-        return await s.get(url, headers=h)
+        check_url(url)
+        return validate_response(
+            await s.get(URL(url, encoded=True), headers=h, allow_redirects=False)
+        )
 
     async def close(self) -> None:
         self._closed = True

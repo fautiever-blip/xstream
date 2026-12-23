@@ -17,7 +17,7 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent          # backend/
 APP_DIR = BACKEND_DIR / "app"
 
-HOST = os.environ.get("XSTREAM_HOST", "0.0.0.0")
+HOST = os.environ.get("XSTREAM_HOST", "127.0.0.1")
 # 8080 estaba ocupado por Apache (EDB PEM) en esta máquina; usamos 8081 por
 # defecto. Se puede sobrescribir con XSTREAM_PORT.
 PORT = int(os.environ.get("XSTREAM_PORT", "8081"))
