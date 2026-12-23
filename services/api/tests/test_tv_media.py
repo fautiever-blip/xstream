@@ -107,6 +107,30 @@ class TVMedia(TestCase):
         change("pin", "1234")
         self.assertNotIn("Prueba privada", str(self.view("1201", access=access)))
 
+    def test_separate_renditions(self):
+        def upstream(req):
+            if req.url.path == "/api/play/demo":
+                return httpx.Response(200, json={"sessionId": "demo", "hlsH264": "/hls_h264/demo.m3u8"})
+            if req.url.path.endswith(".ts"):
+                return httpx.Response(200, content=b"transport")
+            return httpx.Response(200, text="#EXTM3U\n#EXTINF:4,\n/seg_h264/demo/0.ts\n")
+        app = self.client.app.state
+        app.catalog = None
+        app.upstream._transport = httpx.MockTransport(upstream)
+        uri = self.client.post("/api/v1/playback/demo", json={}, headers=self.tv).json()["hlsH264"]
+        with patch("xstream.audio_tracks._probe", return_value=["spa", "eng"]):
+            master = self.client.get(uri, headers=self.tv).text
+        self.assertIn('LANGUAGE="es"', master)
+        self.assertIn('LANGUAGE="en"', master)
+        playlist = master.splitlines()[-1].replace("/v/", "/a1/")
+        self.assertEqual(self.client.get(playlist, headers=self.other).status_code, 401)
+        self.assertEqual(self.client.get(playlist.replace("/a1/", "/a3/"), headers=self.tv).status_code, 404)
+        part = self.client.get(playlist, headers=self.tv).text.splitlines()[-1]
+        self.assertEqual(self.client.get(part, headers=self.other).status_code, 401)
+        with patch("xstream.audio_tracks.remux", return_value=b"audio") as remux:
+            self.assertEqual(self.client.get(part, headers=self.tv).content, b"audio")
+            remux.assert_called_once_with(b"transport", ["-map", "0:a:1"])
+
     def test_navigation(self):
         self.post("change", {"kind":"pin", "value":"4321"})
         access = self.post("change", {"kind":"unlock", "value":"4321"}).json()["access"]

@@ -1,3 +1,4 @@
+import asyncio
 import re
 import secrets
 import time
@@ -6,6 +7,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from . import audio_tracks
 from .accounts import account_context
 from .store import digest
 
@@ -108,12 +110,20 @@ def checked_grant(request: Request, token: str):
 
 
 @router.get("/hls_h264/{grant}.m3u8")
-def master(grant: str, request: Request):
-    _, live = checked_grant(request, grant)
+async def master(grant: str, request: Request):
+    ref, live = checked_grant(request, grant)
     if live:
         return Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\n"
                         f"/api/v1/media/{grant}/index.m3u8\n",
                         media_type="application/vnd.apple.mpegurl", headers=HEADERS)
+    if request.headers.get("authorization"):
+        try:
+            languages = await audio_tracks.detect(request.app.state, ref)
+        except httpx.HTTPError:
+            languages = []
+        if languages:
+            body = audio_tracks.master(f"/api/v1/media/{grant}/track", languages)
+            return Response(body, media_type="application/vnd.apple.mpegurl", headers=HEADERS)
     body = ("#EXTM3U\n#EXT-X-VERSION:3\n"
             '#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS="avc1.4d401f,mp4a.40.2"\n'
             f"/api/v1/media/{grant}/index.m3u8\n")
@@ -125,6 +135,10 @@ async def playlist(grant: str, request: Request):
     legacy_id, live = checked_grant(request, grant)
     if live:
         return await live_playlist(request, grant, legacy_id)
+    return await vod_playlist(request, grant, legacy_id)
+
+
+async def vod_playlist(request, grant, legacy_id, track=""):
     try:
         response = await request.app.state.upstream.get(f"/hls_h264/{legacy_id}.m3u8")
     except httpx.RequestError as exc:
@@ -143,7 +157,8 @@ async def playlist(grant: str, request: Request):
             part = expected.fullmatch(line)
             if not part:
                 raise HTTPException(502, "Formato de segmento no compatible")
-            lines.append(f"/api/v1/media/{grant}/{part[1]}.ts")
+            suffix = f"/track/{track}" if track else ""
+            lines.append(f"/api/v1/media/{grant}{suffix}/{part[1]}.ts")
     return Response("\n".join(lines)+"\n", media_type="application/vnd.apple.mpegurl", headers=HEADERS)
 
 
@@ -153,6 +168,39 @@ async def segment(grant: str, number: int, request: Request):
     if live or number < 0 or number > 200000:
         raise HTTPException(404, "Segmento no encontrado")
     return await stream_segment(request, f"/seg_h264/{legacy_id}/{number}.ts")
+
+
+async def track_context(request, grant, track):
+    ref, live = checked_grant(request, grant)
+    if live:
+        raise HTTPException(404, "Pista no disponible")
+    try:
+        languages = await audio_tracks.detect(request.app.state, ref)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Pistas temporalmente no disponibles") from exc
+    return ref, audio_tracks.select(track, languages)
+
+
+@router.get("/api/v1/media/{grant}/track/{track}/index.m3u8")
+async def track_playlist(request: Request, grant: str, track: str):
+    ref, _ = await track_context(request, grant, track)
+    return await vod_playlist(request, grant, ref, track)
+
+
+@router.get("/api/v1/media/{grant}/track/{track}/{number}.ts")
+async def track_segment(request: Request, grant: str, track: str, number: int):
+    ref, mapping = await track_context(request, grant, track)
+    if not 0 <= number <= 200000:
+        raise HTTPException(404, "Segmento no encontrado")
+    app = request.app.state
+    try:
+        raw = await app.upstream.get(f"/seg_h264/{ref}/{number}.ts")
+        raw.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Segmento temporalmente no disponible") from exc
+    async with app.remux:
+        data = await asyncio.to_thread(audio_tracks.remux, raw.content, mapping)
+    return Response(data, media_type="video/mp2t", headers=HEADERS)
 
 
 async def live_playlist(request, grant, ref):

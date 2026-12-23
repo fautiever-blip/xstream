@@ -80,6 +80,8 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.guide_lock = asyncio.Lock()
         app.state.guide_until = 0
         app.state.live_segments = OrderedDict()
+        app.state.audio_tracks = OrderedDict()
+        app.state.remux = asyncio.Semaphore(4)
         app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
         setup_accounts(app.state.store)
         setup_media(app.state.store)

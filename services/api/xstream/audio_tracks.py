@@ -1,0 +1,78 @@
+"""Separate multiplexed AAC audio for HLS players that read only the first TS audio PID."""
+import asyncio
+import json
+import re
+import subprocess
+
+from fastapi import HTTPException
+
+LANGUAGES = {
+    "spa": ("es", "Español"), "eng": ("en", "Inglés"), "por": ("pt", "Portugués"),
+    "fre": ("fr", "Francés"), "fra": ("fr", "Francés"), "ita": ("it", "Italiano"),
+    "ger": ("de", "Alemán"), "deu": ("de", "Alemán"), "jpn": ("ja", "Japonés"),
+    "kor": ("ko", "Coreano"), "zho": ("zh", "Chino"), "chi": ("zh", "Chino"),
+}
+
+
+def _probe(data):
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-f", "mpegts", "-select_streams", "a",
+         "-show_entries", "stream=index:stream_tags=language", "-of", "json", "pipe:0"],
+        input=data, capture_output=True, timeout=6, check=True)
+    return [s.get("tags", {}).get("language", "und") for s in json.loads(result.stdout)["streams"][:32]]
+
+
+async def detect(app, ref):
+    if ref not in app.audio_tracks:
+        try:
+            first = await app.upstream.get(f"/seg_h264/{ref}/0.ts")
+            first.raise_for_status()
+            async with app.remux:
+                found = await asyncio.to_thread(_probe, first.content)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            return []
+        if len(app.audio_tracks) >= 1024:
+            app.audio_tracks.popitem(last=False)
+        app.audio_tracks[ref] = found
+    return app.audio_tracks[ref]
+
+
+def master(roots, languages):
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
+    seen = set()
+    for index, lang in enumerate(languages):
+        code = lang.lower() if re.fullmatch("[a-zA-Z]{2,3}", lang or "") else "und"
+        code, name = LANGUAGES.get(code, (code, code.upper() if code != "und" else "Audio"))
+        label = name if code not in seen and code != "und" else f"{name} {index+1}"
+        default = "NO" if index else "YES"
+        auto = "NO" if code in seen else "YES"
+        seen.add(code)
+        uri = f',URI="{roots}/a{index}/index.m3u8"' if len(languages) > 1 else ""
+        lines.append(f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="{label}",LANGUAGE="{code}",'
+                     f'DEFAULT={default},AUTOSELECT={auto}{uri}')
+    video = f"{roots}/v/index.m3u8" if len(languages) > 1 else roots.removesuffix("/track") + "/index.m3u8"
+    lines += ['#EXT-X-STREAM-INF:BANDWIDTH=4500000,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="audio"', video]
+    return "\n".join(lines) + "\n"
+
+
+def select(track, languages):
+    if len(languages) > 1:
+        if track == "v":
+            return ["-map", "0:v:0", "-map", "0:s?"]
+        if re.fullmatch(r"a[0-9]{1,2}", track) and int(track[1:]) < len(languages):
+            return ["-map", "0:a:" + track[1:]]
+    raise HTTPException(404, "Pista no disponible")
+
+
+def remux(data, mapping):
+    # Copy packet timestamps so the separate playlists stay synchronized across seeks.
+    try:
+        process = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-copyts", "-f", "mpegts", "-i", "pipe:0",
+             *mapping, "-c", "copy", "-mpegts_copyts", "1", "-muxdelay", "0", "-f", "mpegts", "pipe:1"],
+            input=data, capture_output=True, timeout=12, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(503, "Pista temporalmente no disponible") from exc
+    if not process.stdout:
+        raise HTTPException(503, "Sin datos de la pista solicitada")
+    return process.stdout
