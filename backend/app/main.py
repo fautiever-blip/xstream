@@ -1,0 +1,701 @@
+"""Aplicación FastAPI del backend Xuper (puerto 8080 por defecto).
+
+Rutas compatibles con la PWA (v2) y con el backend viejo (8077). Arranque:
+    python -m app.main
+    uvicorn app.main:app --port 8080
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import sys
+import time
+import urllib.parse
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+try:
+    import brotli
+except Exception:  # pragma: no cover
+    brotli = None
+
+# Asegurar que backend/ esté en sys.path para poder importar `vendor`.
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+
+from fastapi import FastAPI, Request, Response  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import StreamingResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+from . import config  # noqa: E402
+from .catalog import Catalog, get_catalog  # noqa: E402
+from .live import LiveStore, get_live  # noqa: E402
+from .live_resolver import (  # noqa: E402
+    live_session_public,
+    refresh_live_session,
+    resolve_and_store_live,
+    rewrite_live_playlist,
+    signed_headers,
+)
+from .media import MediaClient  # noqa: E402
+from .player import Player  # noqa: E402
+from .resolver import (  # noqa: E402
+    NotFoundError,
+    ResolveError,
+    Resolver,
+    load_emulator_engine,
+    session_public,
+)
+from .sessions import SessionStore  # noqa: E402
+from . import metrics as metrics_mod  # noqa: E402
+from vendor import portal_client as portal  # noqa: E402
+
+metrics = metrics_mod.metrics
+
+# --------------------------------------------------------------------------- #
+# Singletons (inicialización perezosa)
+# --------------------------------------------------------------------------- #
+_store: SessionStore | None = None
+_resolver: Resolver | None = None
+_player: Player | None = None
+_media: MediaClient | None = None
+_curated: dict | None = None
+_curated_loaded = False
+
+
+def get_store() -> SessionStore:
+    global _store
+    if _store is None:
+        _store = SessionStore(config.SESSION_DIR, config.SESSION_MAX)
+    return _store
+
+
+def get_resolver() -> Resolver:
+    global _resolver
+    if _resolver is None:
+        _resolver = Resolver(get_store())
+    return _resolver
+
+
+def get_media() -> MediaClient:
+    global _media
+    if _media is None:
+        _media = MediaClient()
+    return _media
+
+
+def get_player() -> Player:
+    global _player
+    if _player is None:
+        _player = Player(get_store(), get_media())
+    return _player
+
+
+def get_curated() -> dict:
+    global _curated, _curated_loaded
+    if not _curated_loaded:
+        _curated_loaded = True
+        p = config.CATALOGO_XTV
+        if p.exists():
+            try:
+                with open(p, encoding="utf-8") as f:
+                    _curated = json.load(f)
+            except Exception:
+                _curated = {}
+        else:
+            _curated = {}
+    return _curated or {}
+
+
+# --------------------------------------------------------------------------- #
+# Helper de respuesta JSON con ETag/304 + compresión gzip/br
+# --------------------------------------------------------------------------- #
+def json_response(
+    request: Request,
+    payload,
+    status_code: int = 200,
+    cache_control: str | None = None,
+    etag: str | None = None,
+) -> Response:
+    headers: dict[str, str] = {}
+    if etag:
+        inm = request.headers.get("if-none-match", "")
+        if inm and etag in inm:
+            r = Response(status_code=304)
+            r.headers["ETag"] = etag
+            if cache_control:
+                r.headers["Cache-Control"] = cache_control
+            return r
+        headers["ETag"] = etag
+    if cache_control:
+        headers["Cache-Control"] = cache_control
+
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(body) > config.COMPRESS_MIN_SIZE:
+        accept = request.headers.get("accept-encoding", "")
+        if "br" in accept and brotli is not None:
+            body = brotli.compress(body, quality=5)
+            headers["Content-Encoding"] = "br"
+            headers["Vary"] = "Accept-Encoding"
+        elif "gzip" in accept:
+            body = gzip.compress(body, 6)
+            headers["Content-Encoding"] = "gzip"
+            headers["Vary"] = "Accept-Encoding"
+    return Response(
+        content=body,
+        status_code=status_code,
+        media_type="application/json",
+        headers=headers,
+    )
+
+
+def err(request: Request, message: str, status_code: int = 500) -> Response:
+    return json_response(request, {"error": message}, status_code)
+
+
+# --------------------------------------------------------------------------- #
+# Ciclo de vida
+# --------------------------------------------------------------------------- #
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config.ensure_dirs()
+    portal.configure(
+        vip_file=str(config.VIP_SESSION),
+        seeds_file=str(config.SEEDS_CACHE),
+    )
+    try:
+        cat = get_catalog()
+        print(
+            f"[xuper] catálogo: {cat.stats.get('total', 0)} títulos "
+            f"(versión {cat.version})",
+            flush=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        print(f"[xuper] AVISO: catálogo no disponible: {e}", flush=True)
+    live = get_live()
+    print(f"[xuper] live: {live.total} canales", flush=True)
+    get_store()
+    yield
+    if _player is not None:
+        _player.shutdown()
+    if _media is not None:
+        await _media.close()
+
+
+app = FastAPI(title="Xuper Backend", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=config.CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "HEAD", "OPTIONS"],
+    allow_headers=["Range", "Content-Type"],
+)
+
+
+# --------------------------------------------------------------------------- #
+# Estado
+# --------------------------------------------------------------------------- #
+_adb_cache: dict = {"ts": 0.0, "pid": None, "resumed": None}
+
+
+async def _adb_probe() -> tuple:
+    if time.time() - _adb_cache["ts"] < config.STATUS_PROBE_TTL:
+        return _adb_cache["pid"], _adb_cache["resumed"]
+    pid = None
+    resumed = None
+    try:
+        eng = load_emulator_engine()
+        pid = await _runner(eng.app_pid)
+        resumed = await _runner(eng.resumed_activity)
+    except Exception:
+        pass
+    _adb_cache.update({"ts": time.time(), "pid": pid, "resumed": resumed})
+    return pid, resumed
+
+
+async def _runner(fn, *args):
+    import asyncio
+
+    return await asyncio.to_thread(fn, *args)
+
+
+@app.get("/api/health")
+async def health(request: Request):
+    metrics.incr("health.requests")
+    return json_response(
+        request, {"ok": True, "service": "xuper-backend", "time": int(time.time())},
+        cache_control="no-store",
+    )
+
+
+@app.get("/api/status")
+async def status(request: Request):
+    cat_stats: dict = {"total": 0, "byType": {}}
+    try:
+        cat_stats = get_catalog().stats
+    except Exception:
+        pass
+    live = get_live()
+    curated = get_curated()
+    try:
+        vip = portal.vip_status()
+    except Exception as e:  # noqa: BLE001
+        vip = {"ok": False, "error": str(e)[:120]}
+    pid, resumed = await _adb_probe()
+    ss = [
+        {
+            "sessionId": s.get("sessionId"),
+            "contentId": s.get("contentId"),
+            "title": s.get("title"),
+            "quality": s.get("quality"),
+            "resolver": s.get("resolver"),
+            "mediaCode": s.get("mediaCode"),
+            "segments": len(s.get("segments", [])),
+            "expiresIn": max(0, int((s.get("expiresAt") or 0) - time.time())),
+        }
+        for s in get_store().all()
+    ]
+    return json_response(
+        request,
+        {
+            "ok": True,
+            "appPid": pid,
+            "resumed": resumed or "",
+            "vip": vip,
+            "catalog": {
+                "live": live.total,
+                "vod": cat_stats.get("total", 0),
+                "curatedVod": len(curated.get("vod_items", [])),
+            },
+            "fullCatalog": {
+                "total": cat_stats.get("total", 0),
+                "byType": cat_stats.get("byType", {}),
+            },
+            "sessions": ss,
+            "serverTime": int(time.time()),
+        },
+        cache_control="no-store",
+    )
+
+
+@app.get("/api/metrics")
+async def metrics_endpoint(request: Request):
+    return json_response(request, metrics.snapshot(), cache_control="no-store")
+
+
+# --------------------------------------------------------------------------- #
+# Catálogo
+# --------------------------------------------------------------------------- #
+def _catalog_or_none(request: Request) -> tuple[Catalog | None, Response | None]:
+    try:
+        return get_catalog(), None
+    except Exception as e:  # noqa: BLE001
+        return None, err(request, f"Catálogo no disponible: {e}", 503)
+
+
+def _cat_etag(cat: Catalog) -> str:
+    return f'"catalog-{cat.version}"'
+
+
+@app.get("/api/vod")
+async def vod(
+    request: Request,
+    q: str = "",
+    type: str = "all",
+    sort: str = "name",
+    limit: int = 100,
+    offset: int = 0,
+    genre: str | None = None,
+    actor: str | None = None,
+):
+    t0 = time.time()
+    cat, failure = _catalog_or_none(request)
+    if failure:
+        return failure
+    if genre or actor:
+        items, total = cat.browse(type, genre, actor, sort or "recent", limit, offset)
+    else:
+        items, total = cat.search(q, type, sort, limit, offset)
+    metrics.record_latency("vod.search", (time.time() - t0) * 1000)
+    return json_response(
+        request,
+        {
+            "total": total,
+            "limit": min(max(0, limit), 500),
+            "offset": max(0, offset),
+            "source": "full",
+            "items": items,
+        },
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+        etag=_cat_etag(cat),
+    )
+
+
+@app.get("/api/catalog/genres")
+async def catalog_genres(request: Request):
+    cat, failure = _catalog_or_none(request)
+    if failure:
+        return failure
+    return json_response(
+        request, {"genres": cat.get_genres()},
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+        etag=_cat_etag(cat),
+    )
+
+
+@app.get("/api/catalog/actors")
+async def catalog_actors(request: Request, limit: int = 200):
+    cat, failure = _catalog_or_none(request)
+    if failure:
+        return failure
+    return json_response(
+        request, {"actors": cat.get_actors(limit)},
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+        etag=_cat_etag(cat),
+    )
+
+
+@app.get("/api/vod/{content_id}/similar")
+async def vod_similar(request: Request, content_id: str, limit: int = 12):
+    cat, failure = _catalog_or_none(request)
+    if failure:
+        return failure
+    return json_response(
+        request, {"items": cat.similar(content_id, limit)},
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+        etag=_cat_etag(cat),
+    )
+
+
+@app.get("/api/vod/{content_id}")
+async def vod_detail(request: Request, content_id: str):
+    cat, failure = _catalog_or_none(request)
+    if failure:
+        return failure
+    item = cat.get_item(content_id)
+    if item is None:
+        return err(request, "contentId no encontrado", 404)
+    return json_response(
+        request, {"item": item},
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+        etag=_cat_etag(cat),
+    )
+
+
+@app.get("/api/catalogo")
+async def catalogo(request: Request):
+    return json_response(
+        request, get_curated(),
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Live
+# --------------------------------------------------------------------------- #
+@app.get("/api/live")
+async def live(request: Request, q: str = "", limit: int = 5000, offset: int = 0):
+    store = get_live()
+    if not q and limit >= store.total and offset == 0:
+        accept = request.headers.get("accept-encoding", "")
+        enc = "br" if ("br" in accept and brotli is not None) else "gzip"
+        data = store.compressed(enc) or store.full_body()
+        headers = {
+            "Content-Encoding": enc,
+            "Vary": "Accept-Encoding",
+            "Cache-Control": f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+        }
+        return Response(content=data, media_type="application/json", headers=headers)
+    items, total = store.filter(q, limit, offset)
+    return json_response(
+        request, {"total": total, "items": items},
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+    )
+
+
+# --------------------------------------------------------------------------- #
+# TV en vivo: reproducción (resolución directa + proxy HLS local)
+# --------------------------------------------------------------------------- #
+@app.api_route("/api/live/play/{channel_code}", methods=["GET", "POST"])
+async def live_play(request: Request, channel_code: str, force: int = 0):
+    ch = get_live().get(channel_code)
+    if ch is None:
+        return err(request, "canal no encontrado", 404)
+    try:
+        sess, reused = await resolve_and_store_live(
+            get_store(),
+            channel_code,
+            title=(ch.get("name") or "").strip(),
+            force=bool(force),
+        )
+    except Exception as e:  # noqa: BLE001
+        metrics.incr("resolve.errors")
+        return err(request, str(e))
+    return json_response(request, live_session_public(sess, reused), cache_control="no-store")
+
+
+@app.get("/api/live/{channel_code}")
+async def live_detail(request: Request, channel_code: str):
+    ch = get_live().get(channel_code)
+    if ch is None:
+        return err(request, "canal no encontrado", 404)
+    return json_response(
+        request,
+        {"item": ch},
+        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
+    )
+
+
+@app.get("/live_proxy/{session_id}.m3u8")
+async def live_proxy_playlist(session_id: str, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return err(request, "sesión de directo no encontrada; llama /api/live/play/<channelCode>", 404)
+    headers = signed_headers(s)
+    resp = await get_media().open_stream(s["mediaUrl"], headers)
+    if resp.status in (401, 403, 409):
+        # señal/edge invalidado antes de tiempo: re-resolver y reintentar una vez
+        await resp.release()
+        s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
+        if s2:
+            resp = await get_media().open_stream(s2["mediaUrl"], signed_headers(s2))
+    if resp.status not in (200, 206):
+        await resp.release()
+        return Response(status_code=502)
+    body = await resp.read()
+    await resp.release()
+    body = rewrite_live_playlist(body, session_id, s.get("baseUrl") or "")
+    return Response(
+        content=body,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/live_proxy/{session_id}.ts")
+async def live_proxy_ts(session_id: str, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return err(request, "sesión de directo no encontrada; llama /api/live/play/<channelCode>", 404)
+    if s.get("isHls"):
+        # El directo del CDN es HLS por segmentos; no hay TS continuo aguas arriba.
+        return err(request, "TS continuo no disponible para directo; usa el HLS: /live_proxy/<sessionId>.m3u8", 400)
+    rng = request.headers.get("range")
+    headers = signed_headers(s)
+    resp = await get_media().open_stream(s["mediaUrl"], headers, rng)
+    if resp.status in (401, 403, 409):
+        await resp.release()
+        s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
+        if s2:
+            resp = await get_media().open_stream(s2["mediaUrl"], signed_headers(s2), rng)
+    if resp.status not in (200, 206):
+        await resp.release()
+        return Response(status_code=502)
+    out = {
+        "Content-Type": resp.headers.get("Content-Type", "video/MP2T"),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    cl = resp.headers.get("Content-Length")
+    if cl:
+        out["Content-Length"] = cl
+    cr = resp.headers.get("Content-Range")
+    if cr:
+        out["Content-Range"] = cr
+    return StreamingResponse(_stream(resp), status_code=resp.status, headers=out)
+
+
+@app.get("/live_proxy/{session_id}/{seg_path:path}")
+async def live_proxy_segment(session_id: str, seg_path: str, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return Response(status_code=404)
+    seg_url = urllib.parse.unquote(seg_path)
+    if not seg_url.startswith("http"):
+        return Response(status_code=400)
+    headers = signed_headers(s)
+    resp = await get_media().open_stream(seg_url, headers, request.headers.get("range"))
+    if resp.status in (401, 403, 409):
+        await resp.release()
+        s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
+        if s2:
+            headers = signed_headers(s2)
+            resp = await get_media().open_stream(seg_url, headers, request.headers.get("range"))
+    if resp.status not in (200, 206):
+        await resp.release()
+        return Response(status_code=502)
+    out = {
+        "Content-Type": resp.headers.get("Content-Type", "video/MP2T"),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=300",
+    }
+    cl = resp.headers.get("Content-Length")
+    if cl:
+        out["Content-Length"] = cl
+    return StreamingResponse(_stream(resp), status_code=200, headers=out)
+
+
+# --------------------------------------------------------------------------- #
+# Reproducción
+# --------------------------------------------------------------------------- #
+@app.api_route("/api/play/{content_id}", methods=["GET", "POST"])
+async def play(
+    request: Request,
+    content_id: str,
+    quality: str = "720",
+    force: int = 0,
+    episode: int = 1,
+):
+    try:
+        sess, reused = await get_resolver().resolve_and_store(
+            content_id,
+            quality=quality,
+            force=bool(force),
+            episode=episode,
+        )
+    except NotFoundError as e:
+        return err(request, e.args[0], 404)
+    except ResolveError as e:
+        return err(request, e.args[0], 500)
+    except Exception as e:  # noqa: BLE001
+        return err(request, str(e), 500)
+
+    d = session_public(sess, reused)
+    try:
+        item = get_catalog().get_item(content_id)
+    except Exception:  # noqa: BLE001
+        item = None
+    if item is not None:
+        d["item"] = item
+    else:
+        d["item"] = {"contentId": content_id, "name": sess.get("title")}
+
+    # prewarm en background (solo en resolución nueva)
+    if not reused:
+        get_player().prewarm(sess)
+    return json_response(request, d, cache_control="no-store")
+
+
+# --------------------------------------------------------------------------- #
+# Media: HLS / segmentos / stream
+# --------------------------------------------------------------------------- #
+@app.get("/hls/{session_id}.m3u8")
+async def hls(session_id: str, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return err(request, "sesión no encontrada; llama /api/play/<contentId>", 404)
+    body = get_player().build_m3u8(s, transcode=False)
+    return Response(
+        content=body,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/hls_h264/{session_id}.m3u8")
+async def hls_h264(session_id: str, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return err(request, "sesión no encontrada; llama /api/play/<contentId>", 404)
+    body = get_player().build_m3u8(s, transcode=True)
+    return Response(
+        content=body,
+        media_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/seg_h264/{session_id}/{index}.ts")
+async def seg_h264(session_id: str, index: int, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return Response(status_code=404)
+    try:
+        data = await get_player().segment(s, index, priority="hi")
+    except ValueError:
+        return Response(status_code=404)
+    except Exception as e:  # noqa: BLE001
+        print(f"[seg_h264] {session_id}/{index}: {e}", flush=True)
+        return Response(status_code=502)
+    get_player().prefetch(s, index)
+    return Response(
+        content=data,
+        media_type="video/MP2T",
+        headers={"Cache-Control": "public, max-age=3600", "Accept-Ranges": "bytes"},
+    )
+
+
+@app.get("/seg/{session_id}/{index}.ts")
+async def seg(session_id: str, index: int, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return Response(status_code=404)
+    segs = s.get("segments", [])
+    if index < 0 or index >= len(segs):
+        return Response(status_code=404)
+    sg = segs[index]
+    media = get_media()
+    rng = f"bytes={sg['offset']}-{sg['offset'] + sg['size'] - 1}"
+    resp = await media.open_stream(s["mediaUrl"], s.get("headers"), rng)
+    if resp.status not in (200, 206):
+        await resp.release()
+        return Response(status_code=502)
+    headers = {
+        "Content-Type": resp.headers.get("Content-Type", "video/MP2T"),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=3600",
+    }
+    cl = resp.headers.get("Content-Length")
+    if cl:
+        headers["Content-Length"] = cl
+    # El cliente pide el segmento completo (sin Range), así que respondemos 200
+    # (no 206), para que Cloudflare lo pueda cachear en el edge.
+    return StreamingResponse(_stream(resp), status_code=200, headers=headers)
+
+
+@app.get("/api/stream/{session_id}.ts")
+async def stream(session_id: str, request: Request):
+    s = get_store().get(session_id)
+    if not s:
+        return err(request, "sesión no encontrada; llama /api/play/<contentId>", 404)
+    rng = request.headers.get("range")
+    media = get_media()
+    resp = await media.open_stream(s["mediaUrl"], s.get("headers"), rng)
+    if resp.status not in (200, 206):
+        await resp.release()
+        return Response(status_code=502)
+    headers = {
+        "Content-Type": resp.headers.get("Content-Type", "video/MP2T"),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    cl = resp.headers.get("Content-Length")
+    if cl:
+        headers["Content-Length"] = cl
+    cr = resp.headers.get("Content-Range")
+    if cr:
+        headers["Content-Range"] = cr
+    return StreamingResponse(_stream(resp), status_code=resp.status, headers=headers)
+
+
+async def _stream(resp):
+    try:
+        async for chunk in resp.content.iter_chunked(65536):
+            yield chunk
+    finally:
+        resp.release()
+
+
+# Frontend estático (build de la PWA) servido en "/" si existe.
+if config.STATIC_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(config.STATIC_DIR), html=True), name="static")
+
+
+# --------------------------------------------------------------------------- #
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("app.main:app", host=config.HOST, port=config.PORT, reload=False)

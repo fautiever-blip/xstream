@@ -1,0 +1,567 @@
+"""Resolución de sesiones de reproducción.
+
+- **720p directo**: PortalCore + CDN sin emulador (``portal_client`` + ``idxg``).
+- **1080p emulador**: adaptador opcional que importa ``xuper_engine`` del
+  backend viejo (solo local, requiere ADB/emulador).
+
+Concurrencia: semáforo ``RESOLVE_CONCURRENCY`` + *single-flight* por clave
+``(contentId, quality, episodio)`` para no saturar PortalCore; los que esperan la
+misma clave reciben la sesión con ``reused: true``.
+
+Sesiones por episodio (720p series): episodio 1 -> ``<contentId>`` (compatible),
+episodio N>=2 -> ``<contentId>_e<N>``.
+"""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+from . import config
+from .catalog import get_catalog
+from .metrics import metrics
+from .sessions import SessionStore
+from vendor import idxg as idxg_mod
+from vendor import portal_client as portal
+
+SLB_BEAN = {
+    "hasPay": "0",
+    "userIdentity": "1",
+    "type": "merge",
+    "appVer": "49920",
+    "lang": "es",
+    "encMediaSupported": 1,
+    "liveCodeList": ["masnew_live"],
+    "appParams": "",
+    "reserve1": "02:00:00:00:00:00",
+    "pipFlag": "0",
+}
+
+# Rotación de semillas anónimas (round-robin) para no saturar una sola.
+_seed_cursor = 0
+_seed_lock = threading.Lock()
+
+
+def _pick_seeds(seeds: list, count: int) -> list:
+    global _seed_cursor
+    if not seeds:
+        return []
+    with _seed_lock:
+        start = _seed_cursor % len(seeds)
+        _seed_cursor += count
+    return [seeds[(start + i) % len(seeds)] for i in range(count)]
+
+
+def _seed_is_expired(err: Exception) -> bool:
+    """True si el error es de sesión vencida (token/semilla rechazados)."""
+    msg = str(err)
+    return any(k in msg for k in ("aaa100027", "aaa100028", "登录已过期", "未登录", "login"))
+
+
+def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool = False):
+    """Llamada PortalCore con sesión anónima (pool público de semillas), rotando.
+
+    PortalCore aplica *rate-limiting* por cuenta/IP: con muchas peticiones la
+    semilla devuelve ``aaa100027`` (登录已过期) aunque su ``exp`` siga vigente.
+    Para absorberlo, se rota entre más semillas con un pequeño *backoff* y, si
+    todas fallan por sesión vencida, se refresca el pool una vez y se reintenta.
+    """
+    seeds = portal.load_seeds()
+    if not seeds:
+        raise RuntimeError("no hay semillas anónimas disponibles")
+    attempts = min(len(seeds), max(config.ANON_SEED_ATTEMPTS, 8))
+    last = None
+    expired = False
+    for i, seed in enumerate(_pick_seeds(seeds, attempts)):
+        try:
+            s = portal.Session(seed)
+            return s.call(endpoint, fields, timeout=timeout)
+        except Exception as e:  # noqa: BLE001 - rotar a la siguiente semilla
+            last = e
+            if _seed_is_expired(e):
+                expired = True
+            time.sleep(0.25 * (1 + (i % 3)))
+            continue
+    # Un solo refresco del pool si todo falló por sesión vencida (evita bucle).
+    if expired and not _refreshed:
+        try:
+            portal.load_seeds(force=True)
+            return anon_call(endpoint, fields, timeout=timeout, _refreshed=True)
+        except Exception as e:  # noqa: BLE001
+            last = e
+    raise last if last is not None else RuntimeError("anon_call sin semillas utilizables")
+
+
+def portal_call(endpoint: str, fields: dict, timeout: int = 20):
+    """Resolución: 720p por semillas anónimas; VIP solo como respaldo opcional."""
+    anon_err = None
+    try:
+        return anon_call(endpoint, fields, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        anon_err = e
+    if config.ALLOW_VIP_FALLBACK:
+        try:
+            return portal.vip_call(endpoint, fields, timeout=timeout)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(
+                f"{endpoint}: anónimo ({str(anon_err)[:120]}) y VIP ({str(e)[:120]}) fallaron"
+            ) from e
+    raise RuntimeError(f"{endpoint} (anónimo): {str(anon_err)[:200]}") from anon_err
+
+_resolve_sem: asyncio.Semaphore | None = None
+
+
+def get_semaphore() -> asyncio.Semaphore:
+    global _resolve_sem
+    if _resolve_sem is None:
+        _resolve_sem = asyncio.Semaphore(config.RESOLVE_CONCURRENCY)
+    return _resolve_sem
+
+
+class SingleFlight:
+    """Dedup de tareas asíncronas por clave (los esperadores comparten resultado)."""
+
+    def __init__(self) -> None:
+        self._inflight: dict[object, asyncio.Future] = {}
+        self._lock = asyncio.Lock()
+
+    async def do(self, key, factory):
+        async with self._lock:
+            fut = self._inflight.get(key)
+            if fut is None:
+                fut = asyncio.ensure_future(factory())
+                self._inflight[key] = fut
+        try:
+            return await fut
+        finally:
+            async with self._lock:
+                if self._inflight.get(key) is fut:
+                    self._inflight.pop(key, None)
+
+
+_sf = SingleFlight()
+
+
+# --------------------------------------------------------------------------- #
+# Utilidades
+# --------------------------------------------------------------------------- #
+def url_expiry(url: str | None) -> int:
+    try:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url or "").query)
+        return int(qs.get("expired", ["0"])[0])
+    except Exception:
+        return 0
+
+
+def compute_session_id(content_id: str, item: dict, quality: str, episode: int) -> str:
+    if quality == "1080":
+        return content_id + "_1080"
+    if (item or {}).get("programType") == "teleplay" and int(episode or 1) >= 2:
+        return f"{content_id}_e{int(episode)}"
+    return content_id
+
+
+def media_probe(session: dict) -> bool:
+    url = session.get("mediaUrl")
+    if not url:
+        return False
+    try:
+        h = dict(session.get("headers") or {})
+        h.setdefault("User-Agent", "xuper/50200")
+        h["Range"] = "bytes=0-187"
+        req = urllib.request.Request(url, headers=h)
+        r = urllib.request.urlopen(req, timeout=8)
+        b = r.read(64)
+        try:
+            r.close()
+        except Exception:
+            pass
+        return r.status in (200, 206) and b[:1] == b"\x47"
+    except Exception:
+        return False
+
+
+def valid_session(s: dict | None, probe: bool = False) -> bool:
+    if not s:
+        return False
+    exp = s.get("expiresAt") or url_expiry(s.get("mediaUrl", ""))
+    if exp and exp < time.time() + config.SESSION_REUSE_MARGIN:
+        return False
+    if probe and not media_probe(s):
+        return False
+    return True
+
+
+def session_public(s: dict, reused: bool | None = None) -> dict:
+    d = {k: v for k, v in s.items() if k != "segments"}
+    d.pop("headers", None)
+    d["segmentCount"] = len(s.get("segments", []))
+    d["hls"] = f"/hls/{s['sessionId']}.m3u8"
+    d["hlsH264"] = f"/hls_h264/{s['sessionId']}.m3u8"
+    d["stream"] = f"/api/stream/{s['sessionId']}.ts"
+    d["watch"] = f"/?play={s['contentId']}"
+    d["expiresIn"] = max(0, int((s.get("expiresAt") or 0) - time.time()))
+    if s.get("audioInfo"):
+        d["audioInfo"] = s["audioInfo"]
+    if s.get("audioLangs"):
+        d["audioLangs"] = s["audioLangs"]
+    if reused is not None:
+        d["reused"] = reused
+    return d
+
+
+# --------------------------------------------------------------------------- #
+# Resolución directa 720p (bloqueante; se ejecuta en un hilo)
+# --------------------------------------------------------------------------- #
+def _quality_rank(q) -> int:
+    q = str(q or "").lower()
+    if "4k" in q or "2160" in q:
+        return 4
+    if "1080" in q:
+        return 3
+    if "720" in q:
+        return 2
+    if "480" in q:
+        return 1
+    return 0
+
+
+def _tracks_from_play(play) -> list[tuple]:
+    out = []
+    if not isinstance(play, dict):
+        return out
+    for ep in play.get("episodeList") or []:
+        for tm in ep.get("totalMovieList") or []:
+            for m in tm.get("movieList") or []:
+                if isinstance(m, dict) and m.get("contentId"):
+                    out.append((tm.get("quality") or m.get("quality"), m))
+    return out
+
+
+def _http_get(url, headers=None, rng=None, timeout=20, max_bytes=None):
+    h = dict(headers or {})
+    h.setdefault("User-Agent", "Ranger/4.9.4-17294ac0")
+    if rng:
+        h["Range"] = rng
+    req = urllib.request.Request(url, headers=h)
+    r = urllib.request.urlopen(req, timeout=timeout)
+    data = r.read() if max_bytes is None else r.read(max_bytes)
+    try:
+        r.close()
+    except Exception:
+        pass
+    return getattr(r, "status", 200), data
+
+
+def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: str) -> dict:
+    ptype = (item or {}).get("programType") or ""
+    series_flag = ptype == "teleplay" or (
+        str((item or {}).get("type")) == "0" and ptype != "movie"
+    )
+    episode_name = None
+    if series_flag:
+        data = portal_call(
+            "v4/getItemData",
+            {
+                "contentId": content_id,
+                "language": "es",
+                "macAddr": "",
+                "sortType": "0",
+                "type": "0",
+            },
+            timeout=20,
+        )
+        asset = (data or {}).get("assetData") or {}
+        eps = asset.get("simpleProgramList") or []
+        if not eps:
+            raise RuntimeError("La serie no tiene episodios disponibles en el portal")
+        eps = sorted(eps, key=lambda e: (e.get("seriesNumber") or 0))
+        idx = max(0, min(int(episode_index or 0), len(eps) - 1))
+        ep = eps[idx]
+        ep_cid = ep.get("contentId")
+        play = portal_call(
+            "v10/startPlayVOD",
+            {
+                "contentId": ep_cid,
+                "seriesContentId": content_id,
+                "startTime": 0,
+                "type": "0",
+                "columnId": 76178,
+                "authType": "",
+            },
+            timeout=20,
+        )
+        episode_name = ep.get("name")
+    else:
+        play = portal_call(
+            "v10/startPlayVOD",
+            {
+                "contentId": content_id,
+                "seriesContentId": "",
+                "startTime": 0,
+                "type": "1",
+                "columnId": 0,
+                "authType": "",
+            },
+            timeout=20,
+        )
+    tracks = _tracks_from_play(play)
+    if not tracks:
+        raise RuntimeError("El portal no devolvió pistas de vídeo para " + content_id)
+    tracks.sort(
+        key=lambda x: (
+            _quality_rank(x[0]),
+            1 if str(x[1].get("videoFormat", "")).lower() == "ts" else 0,
+        ),
+        reverse=True,
+    )
+    best_q, best = tracks[0]
+    # Idiomas de audio que reporta el proveedor (p.ej. "spa,spa,eng"). Se expone
+    # en la sesión pública para que la PWA/Roku muestren las pistas disponibles.
+    audio_info = str(best.get("audioInfo") or "").strip()
+    audio_langs = [x.strip().lower() for x in audio_info.split(",") if x.strip()]
+    lic = ""
+    for l in best.get("licenseList") or []:
+        if isinstance(l, dict) and l.get("license"):
+            lic = l["license"]
+            break
+    if not lic:
+        raise RuntimeError("La pista no trae Content-License")
+    media_code = best.get("contentId")
+    ext = "ts" if str(best.get("videoFormat", "")).lower() == "ts" else "mp4"
+    if ext != "ts":
+        ext = "ts"
+
+    slb = portal_call("v14/getSlbInfo", dict(SLB_BEAN), timeout=20)
+    cands = []
+    for cdn in (slb or {}).get("cdn_list") or []:
+        if str(cdn.get("tag") or "").lower() != "vod":
+            continue
+        base = str(cdn.get("main_addr") or "").strip()
+        if not base:
+            continue
+        if not base.startswith("http"):
+            base = "http://" + base.strip("/")
+        base = base.rstrip("/")
+        for u in cdn.get("url_list") or []:
+            authq = str(u.get("url") or "")
+            if not authq:
+                continue
+            pri = 0 if ("sign_type=cfl" in authq or str(u.get("tag") or "") == "free") else 1
+            cands.append((pri, base, authq, cdn.get("cdn_id")))
+    cands.sort(key=lambda x: x[0])
+    if not cands:
+        raise RuntimeError("v14/getSlbInfo no expuso CDN VOD")
+
+    last_err = None
+    chosen = None
+    for pri, base, authq, cdn_id in cands:
+        hdrs = {
+            "Content-Auth": authq,
+            "Content-License": lic,
+            "User-Agent": "Ranger/4.9.4-17294ac0",
+            "App": "com.android.msandroid",
+            "App-Version": "49920",
+        }
+        media_url = f"{base}/vod/{media_code}_media.{ext}"
+        idxg_url = f"{base}/vod/{media_code}_idx.idxg"
+        try:
+            st, head = _http_get(media_url, hdrs, rng="bytes=0-187", timeout=15, max_bytes=256)
+            if not head.startswith(b"\x47"):
+                raise RuntimeError("media.ts sin sincronía MPEG-TS")
+            st2, idx_raw = _http_get(idxg_url, hdrs, timeout=20)
+            if len(idx_raw) < 0x62 or idx_raw[4:8] != b"idxg":
+                raise RuntimeError("idxg inválido")
+            idx = idxg_mod.parse_idxg(idx_raw)
+            segs = idxg_mod.segments_from_idxg(idx)
+            if not segs:
+                raise RuntimeError("idxg sin segmentos")
+            now0 = int(time.time())
+            exps = [x for x in (url_expiry(lic), url_expiry(authq)) if x > now0]
+            chosen = {
+                "mediaUrl": media_url,
+                "idxgUrl": idxg_url,
+                "headers": hdrs,
+                "idx": idx,
+                "segments": segs,
+                "expiresAt": min(exps) if exps else (now0 + 7200),
+            }
+            break
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            continue
+    if not chosen:
+        raise RuntimeError(
+            "No se pudo abrir el CDN directo: " + (repr(last_err)[:200] if last_err else "desconocido")
+        )
+
+    now = int(time.time())
+    idx = chosen["idx"]
+    return {
+        "sessionId": session_id,
+        "contentId": content_id,
+        "title": item.get("name"),
+        "programType": ptype,
+        "episodeName": episode_name,
+        "quality": str(best_q or "720p"),
+        "resolver": "direct",
+        "mediaCode": media_code,
+        "audioInfo": audio_info,
+        "audioLangs": audio_langs,
+        "videoFormat": str(best.get("videoFormat") or ""),
+        "encodeFormat": str(best.get("encodeFormat") or ""),
+        "mediaUrl": chosen["mediaUrl"],
+        "idxgUrl": chosen["idxgUrl"],
+        "headers": chosen["headers"],
+        "filename": idx["filename"],
+        "totalSize": idx["total_size"],
+        "totalDurationMs": idx["total_duration_ms"],
+        "segments": chosen["segments"],
+        "resolvedAt": now,
+        "expiresAt": chosen["expiresAt"],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Adaptador 1080p (emulador, opcional)
+# --------------------------------------------------------------------------- #
+def load_emulator_engine():
+    old = str(config.OLD_BACKEND_DIR)
+    if old not in sys.path:
+        sys.path.insert(0, old)
+    spec = importlib.util.find_spec("xuper_engine")
+    if spec is None:
+        raise RuntimeError(
+            "xuper_engine no disponible (adaptador 1080p requiere el backend viejo y ADB)"
+        )
+    return importlib.import_module("xuper_engine")
+
+
+def resolve_emulator(content_id: str, item: dict, session_id: str) -> dict:
+    eng = load_emulator_engine()
+    ptype = item.get("programType")
+    extra_type = str(
+        item.get("type") if item.get("type") not in (None, "") else ("0" if ptype == "teleplay" else "1")
+    )
+    entrance = "masnew_series01" if ptype == "teleplay" else "masnew_movies01"
+    res = eng.resolve_content(
+        content_id, extra_type=extra_type, extra_play_type="1", entrance=entrance
+    )
+    now = int(time.time())
+    return {
+        "sessionId": session_id,
+        "contentId": content_id,
+        "title": item.get("name"),
+        "programType": ptype,
+        "quality": "1080p",
+        "resolver": "emulator",
+        "mediaCode": res["mediaCode"],
+        "mediaUrl": res["mediaUrl"],
+        "idxgUrl": res["idxgUrl"],
+        "filename": res["filename"],
+        "totalSize": res["totalSize"],
+        "totalDurationMs": res["totalDurationMs"],
+        "segments": res["segments"],
+        "resolvedAt": now,
+        "expiresAt": url_expiry(res["mediaUrl"]) or (now + 3600),
+        "resumeDialogDismissed": res.get("resumeDialogDismissed", False),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Orquestación async
+# --------------------------------------------------------------------------- #
+class ResolveError(Exception):
+    def __init__(self, message: str, status: int = 500):
+        super().__init__(message)
+        self.status = status
+
+
+class NotFoundError(ResolveError):
+    def __init__(self, message: str = "contentId no encontrado"):
+        super().__init__(message, 404)
+
+
+class Resolver:
+    def __init__(self, store: SessionStore) -> None:
+        self.store = store
+
+    async def resolve_and_store(
+        self,
+        content_id: str,
+        quality: str = "720",
+        force: bool = False,
+        episode: int = 1,
+    ) -> tuple[dict, bool]:
+        quality = "1080" if str(quality).lower() in ("1080", "1080p", "emulator", "app", "full") else "720"
+        try:
+            episode = max(1, int(episode))
+        except (TypeError, ValueError):
+            episode = 1
+
+        item = get_catalog().get_item(content_id)
+        if item is None:
+            raise NotFoundError()
+        session_id = compute_session_id(content_id, item, quality, episode)
+
+        # camino rápido: reutilizar sesión vigente.
+        cur = self.store.get(session_id)
+        if cur and not force and valid_session(cur, probe=False):
+            if time.time() - cur.get("resolvedAt", 0) < config.SESSION_PROBE_AGE:
+                return cur, True
+            if await asyncio.to_thread(valid_session, cur, True):
+                return cur, True
+
+        key = (content_id, quality, episode)
+        return await _sf.do(
+            key, lambda: self._resolve_locked(content_id, item, quality, episode, session_id, force)
+        )
+
+    async def _resolve_locked(
+        self,
+        content_id: str,
+        item: dict,
+        quality: str,
+        episode: int,
+        session_id: str,
+        force: bool = False,
+    ) -> tuple[dict, bool]:
+        # Re-verificar dentro del single-flight (otro hilo pudo resolver antes).
+        # Con force se ignora la sesión en caché y se vuelve a resolver.
+        if not force:
+            cur = self.store.get(session_id)
+            if cur and valid_session(cur, probe=False):
+                return cur, True
+
+        metrics.incr("resolve.requests")
+        t0 = time.time()
+        sem = get_semaphore()
+        async with sem:
+            try:
+                if quality == "720":
+                    episode_index = episode - 1
+                    sess = await asyncio.to_thread(
+                        resolve_direct, content_id, item, episode_index, session_id
+                    )
+                else:
+                    sess = await asyncio.to_thread(
+                        resolve_emulator, content_id, item, session_id
+                    )
+            except ResolveError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                metrics.incr("resolve.errors")
+                print(f"[resolve] ERROR {content_id} quality={quality}: {e}", flush=True)
+                if quality == "720":
+                    raise ResolveError(
+                        str(e) + " (para 1080p con emulador usa ?quality=1080)"
+                    ) from e
+                raise ResolveError(str(e)) from e
+        metrics.record_latency("resolve", (time.time() - t0) * 1000)
+        self.store.put(sess)
+        metrics.incr("resolve.ok")
+        return sess, False
