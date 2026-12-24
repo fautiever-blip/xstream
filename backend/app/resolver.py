@@ -52,7 +52,7 @@ def _seed_key(seed: dict) -> str:
     return str(seed.get("userId") or seed.get("userToken") or "")
 
 
-def _mark_seed_cooldown(seed: dict, seconds: float = 900.0) -> None:
+def _mark_seed_cooldown(seed: dict, seconds: float = 1800.0) -> None:
     key = _seed_key(seed)
     if not key:
         return
@@ -69,33 +69,48 @@ def _pick_seeds(seeds: list, count: int) -> list:
         for k in [k for k, until in _seed_cooldown.items() if until <= now]:
             _seed_cooldown.pop(k, None)
         healthy = [s for s in seeds if _seed_cooldown.get(_seed_key(s), 0.0) <= now]
-        pool = healthy if healthy else seeds
-        start = _seed_cursor % len(pool)
-        _seed_cursor += count
-    return [pool[(start + i) % len(pool)] for i in range(min(count, len(pool)))]
+        pool = healthy if healthy else list(seeds)
+        n = len(pool)
+        want = min(count, n)
+        start = _seed_cursor % n
+        _seed_cursor += 1
+    # Strided traversal avoids getting trapped in contiguous expired tail blocks
+    # while spreading concurrent load across healthy seeds.
+    import math
+
+    step = 1
+    if n > 10:
+        for candidate in (11, 7, 5, 3, 2):
+            if math.gcd(candidate, n) == 1:
+                step = candidate
+                break
+    return [pool[(start + i * step) % n] for i in range(want)]
 
 
 def _seed_is_expired(err: Exception) -> bool:
-    """True si el error es de sesión vencida (token/semilla rechazados)."""
+    """True si el error es de sesión vencida o desplazada (token/semilla rechazados)."""
     msg = str(err)
-    return any(k in msg for k in ("aaa100027", "aaa100028", "登录已过期", "未登录", "login"))
+    return any(
+        k in msg
+        for k in ("aaa100027", "aaa100028", "aaa100083", "登录已过期", "未登录", "其他设备", "login")
+    )
 
 
 def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool = False):
     """Llamada PortalCore con sesión anónima (pool público de semillas), rotando.
 
-    PortalCore aplica *rate-limiting* por cuenta/IP: con muchas peticiones la
-    semilla devuelve ``aaa100027`` (登录已过期) aunque su ``exp`` siga vigente.
-    Para absorberlo, se rota entre más semillas evitando las enfriadas y, si
-    todas fallan por sesión vencida, se refresca el pool una vez y se reintenta.
+    PortalCore aplica *rate-limiting* y revocación por lote en el pool: con
+    semillas contiguas vencidas (``aaa100027``/``aaa100083``), se recorre con
+    paso espaciado evitando las enfriadas y, si todo falla por sesión, se
+    refresca el pool una vez.
     """
     seeds = portal.load_seeds()
     if not seeds:
         raise RuntimeError("no hay semillas anónimas disponibles")
-    attempts = min(len(seeds), max(config.ANON_SEED_ATTEMPTS, 10))
+    attempts = min(len(seeds), max(config.ANON_SEED_ATTEMPTS, 18))
     last = None
     expired = False
-    for i, seed in enumerate(_pick_seeds(seeds, attempts)):
+    for seed in _pick_seeds(seeds, attempts):
         try:
             s = portal.Session(seed)
             return s.call(endpoint, fields, timeout=timeout)
@@ -104,6 +119,7 @@ def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool =
             if _seed_is_expired(e):
                 expired = True
                 _mark_seed_cooldown(seed)
+                continue
             time.sleep(0.02)
             continue
     # Un solo refresco del pool si todo falló por sesión vencida (evita bucle).
