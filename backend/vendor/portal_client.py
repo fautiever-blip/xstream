@@ -175,7 +175,7 @@ class Session:
         wire = encrypt_body(body)
         trace = str(uuid.uuid4())
         meta = hashlib.md5((trace + CLIENT_META_SALT).encode()).hexdigest()
-        hosts = [host] if host else [self.host] + [h for h in HOSTS if h != self.host]
+        hosts = ([host] if host else [self.host] + [h for h in HOSTS if h != self.host])[:3]
         last = None
         for h in hosts:
             url = f"https://{h}/api/portalCore/{endpoint}"
@@ -194,7 +194,7 @@ class Session:
                 },
             )
             try:
-                r = _PORTAL.open(req, timeout=min(float(timeout), 8.0))
+                r = _PORTAL.open(req, timeout=min(float(timeout), 4.0))
                 raw = r.read().decode("utf-8", "replace")
                 o = json.loads(raw)
             except Exception as e:  # noqa: BLE001 - se rota de host

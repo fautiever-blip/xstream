@@ -167,6 +167,8 @@ function Scanner({ exit }: { exit: () => void }) {
   )
 }
 
+let cachedAccount: Account | null | undefined
+
 export default function AccountLink({
   section = '',
   plan = '',
@@ -184,7 +186,7 @@ export default function AccountLink({
   register?: boolean
   scan?: boolean
 }) {
-  const [account, setAccount] = useState<Account | null | undefined>()
+  const [account, setAccount] = useState<Account | null | undefined>(() => cachedAccount)
   const [summary, setSummary] = useState('')
   useEffect(() => {
     if (section !== 'pago' || !plan) return
@@ -215,6 +217,7 @@ export default function AccountLink({
       })
       if (g !== generation.current) return
       if (r.status === 401) {
+        cachedAccount = null
         setAccount(null)
         list([])
         return
@@ -222,6 +225,7 @@ export default function AccountLink({
       if (!r.ok) throw Error()
       const data = await r.json()
       if (g !== generation.current) return
+      cachedAccount = data
       setAccount(data)
       if (!children && !code && ['cuenta', 'acceso', 'escanear', 'registro'].includes(section)) {
         const tvs = await call<{ items: TV[] }>('accounts/devices')
@@ -294,6 +298,7 @@ export default function AccountLink({
   function logout() {
     perform(async () => {
       await call('accounts/logout', {})
+      cachedAccount = null
       window.dispatchEvent(new Event('accountchange'))
       generation.current++
       setAccount(null)

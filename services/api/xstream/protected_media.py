@@ -147,6 +147,20 @@ async def _get_track_seg(app, seg_prefix, ref, track, mapping, number):
     return await _singleflight(app, ("trk", key), build)
 
 
+def _seed_audio_langs(app, ref, result):
+    if not isinstance(result, dict):
+        return
+    langs = result.get("audioLangs")
+    tracks = getattr(app, "audio_tracks", None)
+    if tracks is None or ref in tracks or not isinstance(langs, list):
+        return
+    cleaned = [str(x).strip() for x in langs if isinstance(x, str) and x.strip()]
+    if cleaned:
+        while len(tracks) >= 1024:
+            tracks.popitem(last=False)
+        tracks[ref] = cleaned
+
+
 def _schedule_vod_warm(app, ref, hevc, langs):
     warm_tasks = getattr(app, "warm_tasks", None)
     if warm_tasks is None or len(warm_tasks) >= 12:
@@ -155,10 +169,12 @@ def _schedule_vod_warm(app, ref, hevc, langs):
     seg_prefix = "seg" if hevc else "seg_h264"
 
     async def warm():
-        jobs = [_fetch_vod_playlist(app, src_prefix, ref)]
+        jobs = [_fetch_vod_playlist(app, src_prefix, ref), _fetch_vod_raw_seg(app, seg_prefix, ref, 0)]
         if len(langs) > 1:
             jobs.append(_get_track_seg(app, seg_prefix, ref, "v", audio_tracks.select("v", langs), 0))
-            jobs.append(_get_track_seg(app, seg_prefix, ref, "a0", audio_tracks.select("a0", langs), 0))
+            for idx in range(min(len(langs), 4)):
+                trk = f"a{idx}"
+                jobs.append(_get_track_seg(app, seg_prefix, ref, trk, audio_tracks.select(trk, langs), 0))
         await asyncio.gather(*jobs, return_exceptions=True)
 
     task = asyncio.create_task(warm())
@@ -232,6 +248,7 @@ def issue_grant(request, result, account, web_session, *, live=False, private=No
             )
             if private:
                 conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(hevc_code), False, private))
+    _seed_audio_langs(request.app.state, ref, result)
     start_preparation(request.app.state, ref, live, hevc=bool(hevc_code))
     if live:
         return {"hlsH264": f"/hls_h264/{code}.m3u8", "hls": f"/hls_h264/{code}.m3u8", "live": True, "codec": "h264"}
@@ -282,6 +299,7 @@ def schedule_preload(app, *, kind: str, key: str, episode: int = 1, hevc: bool =
                 payload = res.json()
                 ref = payload.get("sessionId") if isinstance(payload, dict) else None
                 if isinstance(ref, str) and ref:
+                    _seed_audio_langs(app, ref, payload)
                     start_preparation(app, ref, kind == "live", hevc=bool(hevc), warm=True)
             except (httpx.HTTPError, ValueError):
                 return

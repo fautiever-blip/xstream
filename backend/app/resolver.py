@@ -92,7 +92,7 @@ def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool =
     seeds = portal.load_seeds()
     if not seeds:
         raise RuntimeError("no hay semillas anónimas disponibles")
-    attempts = min(len(seeds), max(config.ANON_SEED_ATTEMPTS, 8))
+    attempts = min(len(seeds), max(config.ANON_SEED_ATTEMPTS, 4))
     last = None
     expired = False
     for i, seed in enumerate(_pick_seeds(seeds, attempts)):
@@ -104,7 +104,7 @@ def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool =
             if _seed_is_expired(e):
                 expired = True
                 _mark_seed_cooldown(seed)
-            time.sleep(0.15 * (1 + (i % 3)))
+            time.sleep(0.05)
             continue
     # Un solo refresco del pool si todo falló por sesión vencida (evita bucle).
     if expired and not _refreshed:
