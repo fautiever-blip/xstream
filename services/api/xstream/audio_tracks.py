@@ -25,7 +25,9 @@ def _probe(data):
 async def detect(app, ref):
     if ref not in app.audio_tracks:
         try:
-            first = await app.upstream.get(f"/seg_h264/{ref}/0.ts")
+            first = await app.upstream.get(f"/seg/{ref}/0.ts")
+            if first.status_code == 404:
+                first = await app.upstream.get(f"/seg_h264/{ref}/0.ts")
             first.raise_for_status()
             async with app.remux:
                 found = await asyncio.to_thread(_probe, first.content)
@@ -37,7 +39,7 @@ async def detect(app, ref):
     return app.audio_tracks[ref]
 
 
-def master(roots, languages):
+def master(roots, languages, codec="h264", hevc_tag="hvc1.1.6.L93.B0"):
     lines = ["#EXTM3U", "#EXT-X-VERSION:3"]
     seen = set()
     for index, lang in enumerate(languages):
@@ -51,7 +53,8 @@ def master(roots, languages):
         lines.append(f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="{label}",LANGUAGE="{code}",'
                      f'DEFAULT={default},AUTOSELECT={auto}{uri}')
     video = f"{roots}/v/index.m3u8" if len(languages) > 1 else roots.removesuffix("/track") + "/index.m3u8"
-    lines += ['#EXT-X-STREAM-INF:BANDWIDTH=4500000,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="audio"', video]
+    video_codec = hevc_tag if codec == "hevc" else "avc1.4d401f"
+    lines += [f'#EXT-X-STREAM-INF:BANDWIDTH=4500000,CODECS="{video_codec},mp4a.40.2",AUDIO="audio"', video]
     return "\n".join(lines) + "\n"
 
 

@@ -1,8 +1,9 @@
-import { getFacets } from './api'
+import { getFacets, preloadMedia } from './api'
+import { preloadHlsEngine } from './hls'
 import { Select } from './Select'
 import { loadGuide, playableStation, stationLink, type Station } from './live'
 import { LivePlayer } from './LivePlayer'
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useRef, useState, useMemo } from 'react'
 import { getVod, genreLabel, enrich, selection, series, tags, normalize, title, type Item } from './catalog'
 import { Card, Empty, Icon, Modal, Art, useApp } from './ui'
 import { collections } from './Home'
@@ -278,7 +279,19 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
     [attempt, retry] = useState(0),
     [busy, loading] = useState(true),
     [limit, extend] = useState(36)
+  const hoverTimer = useRef(0)
   const { favorites, favorite } = useApp()
+  function scheduleChannelPreload(c: Station) {
+    window.clearTimeout(hoverTimer.current)
+    if (!c.channelKey) return
+    hoverTimer.current = window.setTimeout(() => {
+      preloadMedia('live', c.channelKey!)
+    }, 250)
+  }
+  useEffect(() => {
+    preloadHlsEngine().catch(() => {})
+    return () => window.clearTimeout(hoverTimer.current)
+  }, [])
   useEffect(() => {
     setFav(favoritesOnly)
     setOnly('')
@@ -416,6 +429,8 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
             <div className={'channel' + (playableStation(c) ? ' ready' : '')} key={c.channelCode}>
               <button
                 aria-label={(playableStation(c) ? 'Ver en vivo ' : 'Ficha de ') + c.name}
+                onPointerEnter={() => scheduleChannelPreload(c)}
+                onFocus={() => scheduleChannelPreload(c)}
                 onClick={() => {
                   if (playableStation(c)) {
                     if (c === current) document.querySelector('main')?.scrollTo({ top: 0 })

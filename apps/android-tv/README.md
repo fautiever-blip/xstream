@@ -1,6 +1,6 @@
-# Xstream para Android TV
+# Xstream 0.7 para Android TV
 
-Cliente nativo en Java con Media3, controles DPAD y Android Keystore. No requiere navegador. El APK de desarrollo se firma con la clave de depuración del entorno Android.
+Cliente nativo en Java con Media3, decodificación directa HEVC con respaldo automático a H.264, precarga inteligente (`/api/v1/tv/preload`), telemetría `startup_ms`, controles DPAD y Android Keystore. No requiere navegador. El APK de desarrollo se firma con la clave de depuración del entorno Android.
 
 ## Compilación
 

@@ -1,9 +1,27 @@
 // WebKit provides native HLS. On desktop Chromium prefer MediaSource even when
 // canPlayType reports HLS support, so adaptive levels and tracks remain accessible.
+export function willUseNativeHls(video?: HTMLVideoElement) {
+  const el = video || document.createElement('video')
+  const native = el.canPlayType('application/vnd.apple.mpegurl')
+  return Boolean(native && (!window.MediaSource || /Apple/.test(navigator.vendor)))
+}
+
+let hlsModulePromise: Promise<typeof import('hls.js')> | null = null
+
+export function preloadHlsEngine() {
+  if (!hlsModulePromise) {
+    hlsModulePromise = import('hls.js').catch((err) => {
+      hlsModulePromise = null
+      throw err
+    })
+  }
+  return hlsModulePromise
+}
+
 export async function createEngine(video: HTMLVideoElement, signal: AbortSignal, live = false) {
   const native = video.canPlayType('application/vnd.apple.mpegurl')
   if (native && (!window.MediaSource || /Apple/.test(navigator.vendor))) return null
-  const { default: Hls } = await import('hls.js')
+  const { default: Hls } = await preloadHlsEngine()
   if (signal.aborted) return null
   if (!Hls.isSupported()) {
     if (native) return null
@@ -12,11 +30,16 @@ export async function createEngine(video: HTMLVideoElement, signal: AbortSignal,
   return {
     Hls,
     instance: new Hls({
+      enableWorker: true,
+      startFragPrefetch: true,
       maxBufferLength: 24,
+      maxMaxBufferLength: 45,
       backBufferLength: 35,
       lowLatencyMode: false,
+      manifestLoadingTimeOut: 10000,
+      fragLoadingTimeOut: 15000,
       ...(live && {
-        liveSyncDurationCount: 3,
+        liveSyncDurationCount: 2,
         liveMaxLatencyDurationCount: 5,
         maxLiveSyncPlaybackRate: 1.05,
         liveDurationInfinity: true,
@@ -25,15 +48,19 @@ export async function createEngine(video: HTMLVideoElement, signal: AbortSignal,
   }
 }
 
-// Detecta si el dispositivo puede decodificar HEVC (h.265). Si es así, servimos
-// el flujo original sin transcodificar (ahorro de CPU); si no, se usa H.264.
-export function canPlayHevc() {
-  const el = document.createElement('video')
+// Detecta si el dispositivo puede decodificar HEVC (h.265) usando el motor activo
+// (MSE en Chromium/Edge, nativo en WebKit/Safari) para servir flujo directo sin transcodificar.
+export function canPlayHevc(video?: HTMLVideoElement) {
+  const el = video || document.createElement('video')
   const codecs = [
-    'hev1.1.6.L93.B0', // Main, 720p
-    'hvc1.1.6.L93.B0',
-    'hev1.2.4.L93.B0', // Main10, 720p
-    'hvc1.2.4.L93.B0',
+    'hvc1.1.6.L93.B0', // Main, 720p
+    'hev1.1.6.L93.B0',
+    'hvc1.2.4.L93.B0', // Main10, 720p
+    'hev1.2.4.L93.B0',
   ]
-  return codecs.some((c) => el.canPlayType(`video/mp4; codecs="${c}"`) !== '')
+  if (willUseNativeHls(el)) {
+    return codecs.some((c) => el.canPlayType(`video/mp4; codecs="${c}"`) !== '')
+  }
+  if (!window.MediaSource || typeof MediaSource.isTypeSupported !== 'function') return false
+  return codecs.some((c) => MediaSource.isTypeSupported(`video/mp4; codecs="${c}"`))
 }

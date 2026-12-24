@@ -85,7 +85,11 @@ PREFETCH_AHEAD = int(os.environ.get("XSTREAM_PREFETCH_AHEAD", "2"))
 # Caché de segmentos H.264
 # --------------------------------------------------------------------------- #
 # Segmentos en RAM (LRU). Un segmento ~ unos cientos de KB típicamente.
-RAM_SEG_CACHE_MAX = int(os.environ.get("XSTREAM_RAM_SEG_CACHE", "36"))
+RAM_SEG_CACHE_MAX = int(os.environ.get("XSTREAM_RAM_SEG_CACHE", "128"))
+# Segmentos de TV en vivo en RAM (LRU) para arranque instantáneo.
+LIVE_RAM_SEG_CACHE_MAX = int(os.environ.get("XSTREAM_LIVE_RAM_SEG_CACHE", "64"))
+LIVE_PREFETCH_SEGMENTS = int(os.environ.get("XSTREAM_LIVE_PREFETCH_SEGMENTS", "3"))
+LIVE_SEG_CACHE_TTL = float(os.environ.get("XSTREAM_LIVE_SEG_CACHE_TTL", "25"))
 # Tamaño máximo del caché en disco (bytes).
 SEGCACHE_MAX_BYTES = int(
     os.environ.get("XSTREAM_SEGCACHE_MAX_BYTES", str(2 * 1024**3))

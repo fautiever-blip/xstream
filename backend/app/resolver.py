@@ -14,6 +14,7 @@ episodio N>=2 -> ``<contentId>_e<N>``.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import sys
 import threading
@@ -41,19 +42,37 @@ SLB_BEAN = {
     "pipFlag": "0",
 }
 
-# Rotación de semillas anónimas (round-robin) para no saturar una sola.
+# Rotación de semillas anónimas (round-robin) con cooldown por semilla agotada.
 _seed_cursor = 0
 _seed_lock = threading.Lock()
+_seed_cooldown: dict[str, float] = {}
+
+
+def _seed_key(seed: dict) -> str:
+    return str(seed.get("userId") or seed.get("userToken") or "")
+
+
+def _mark_seed_cooldown(seed: dict, seconds: float = 120.0) -> None:
+    key = _seed_key(seed)
+    if not key:
+        return
+    with _seed_lock:
+        _seed_cooldown[key] = time.monotonic() + seconds
 
 
 def _pick_seeds(seeds: list, count: int) -> list:
     global _seed_cursor
     if not seeds:
         return []
+    now = time.monotonic()
     with _seed_lock:
-        start = _seed_cursor % len(seeds)
+        for k in [k for k, until in _seed_cooldown.items() if until <= now]:
+            _seed_cooldown.pop(k, None)
+        healthy = [s for s in seeds if _seed_cooldown.get(_seed_key(s), 0.0) <= now]
+        pool = healthy if healthy else seeds
+        start = _seed_cursor % len(pool)
         _seed_cursor += count
-    return [seeds[(start + i) % len(seeds)] for i in range(count)]
+    return [pool[(start + i) % len(pool)] for i in range(min(count, len(pool)))]
 
 
 def _seed_is_expired(err: Exception) -> bool:
@@ -67,7 +86,7 @@ def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool =
 
     PortalCore aplica *rate-limiting* por cuenta/IP: con muchas peticiones la
     semilla devuelve ``aaa100027`` (登录已过期) aunque su ``exp`` siga vigente.
-    Para absorberlo, se rota entre más semillas con un pequeño *backoff* y, si
+    Para absorberlo, se rota entre más semillas evitando las enfriadas y, si
     todas fallan por sesión vencida, se refresca el pool una vez y se reintenta.
     """
     seeds = portal.load_seeds()
@@ -84,12 +103,15 @@ def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool =
             last = e
             if _seed_is_expired(e):
                 expired = True
-            time.sleep(0.25 * (1 + (i % 3)))
+                _mark_seed_cooldown(seed)
+            time.sleep(0.15 * (1 + (i % 3)))
             continue
     # Un solo refresco del pool si todo falló por sesión vencida (evita bucle).
     if expired and not _refreshed:
         try:
             portal.load_seeds(force=True)
+            with _seed_lock:
+                _seed_cooldown.clear()
             return anon_call(endpoint, fields, timeout=timeout, _refreshed=True)
         except Exception as e:  # noqa: BLE001
             last = e
@@ -258,80 +280,82 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
         str((item or {}).get("type")) == "0" and ptype != "movie"
     )
     episode_name = None
-    if series_flag:
-        data = portal_call(
-            "v4/getItemData",
-            {
-                "contentId": content_id,
-                "language": "es",
-                "macAddr": "",
-                "sortType": "0",
-                "type": "0",
-            },
-            timeout=20,
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        slb_fut = pool.submit(portal_call, "v14/getSlbInfo", dict(SLB_BEAN), 20)
+        if series_flag:
+            data = portal_call(
+                "v4/getItemData",
+                {
+                    "contentId": content_id,
+                    "language": "es",
+                    "macAddr": "",
+                    "sortType": "0",
+                    "type": "0",
+                },
+                timeout=20,
+            )
+            asset = (data or {}).get("assetData") or {}
+            eps = asset.get("simpleProgramList") or []
+            if not eps:
+                raise RuntimeError("La serie no tiene episodios disponibles en el portal")
+            eps = sorted(eps, key=lambda e: (e.get("seriesNumber") or 0))
+            idx = max(0, min(int(episode_index or 0), len(eps) - 1))
+            ep = eps[idx]
+            ep_cid = ep.get("contentId")
+            play = portal_call(
+                "v10/startPlayVOD",
+                {
+                    "contentId": ep_cid,
+                    "seriesContentId": content_id,
+                    "startTime": 0,
+                    "type": "0",
+                    "columnId": 76178,
+                    "authType": "",
+                },
+                timeout=20,
+            )
+            episode_name = ep.get("name")
+        else:
+            play = portal_call(
+                "v10/startPlayVOD",
+                {
+                    "contentId": content_id,
+                    "seriesContentId": "",
+                    "startTime": 0,
+                    "type": "1",
+                    "columnId": 0,
+                    "authType": "",
+                },
+                timeout=20,
+            )
+        tracks = _tracks_from_play(play)
+        if not tracks:
+            raise RuntimeError("El portal no devolvió pistas de vídeo para " + content_id)
+        tracks.sort(
+            key=lambda x: (
+                _quality_rank(x[0]),
+                1 if str(x[1].get("videoFormat", "")).lower() == "ts" else 0,
+            ),
+            reverse=True,
         )
-        asset = (data or {}).get("assetData") or {}
-        eps = asset.get("simpleProgramList") or []
-        if not eps:
-            raise RuntimeError("La serie no tiene episodios disponibles en el portal")
-        eps = sorted(eps, key=lambda e: (e.get("seriesNumber") or 0))
-        idx = max(0, min(int(episode_index or 0), len(eps) - 1))
-        ep = eps[idx]
-        ep_cid = ep.get("contentId")
-        play = portal_call(
-            "v10/startPlayVOD",
-            {
-                "contentId": ep_cid,
-                "seriesContentId": content_id,
-                "startTime": 0,
-                "type": "0",
-                "columnId": 76178,
-                "authType": "",
-            },
-            timeout=20,
-        )
-        episode_name = ep.get("name")
-    else:
-        play = portal_call(
-            "v10/startPlayVOD",
-            {
-                "contentId": content_id,
-                "seriesContentId": "",
-                "startTime": 0,
-                "type": "1",
-                "columnId": 0,
-                "authType": "",
-            },
-            timeout=20,
-        )
-    tracks = _tracks_from_play(play)
-    if not tracks:
-        raise RuntimeError("El portal no devolvió pistas de vídeo para " + content_id)
-    tracks.sort(
-        key=lambda x: (
-            _quality_rank(x[0]),
-            1 if str(x[1].get("videoFormat", "")).lower() == "ts" else 0,
-        ),
-        reverse=True,
-    )
-    best_q, best = tracks[0]
-    # Idiomas de audio que reporta el proveedor (p.ej. "spa,spa,eng"). Se expone
-    # en la sesión pública para que la PWA/Roku muestren las pistas disponibles.
-    audio_info = str(best.get("audioInfo") or "").strip()
-    audio_langs = [x.strip().lower() for x in audio_info.split(",") if x.strip()]
-    lic = ""
-    for l in best.get("licenseList") or []:
-        if isinstance(l, dict) and l.get("license"):
-            lic = l["license"]
-            break
-    if not lic:
-        raise RuntimeError("La pista no trae Content-License")
-    media_code = best.get("contentId")
-    ext = "ts" if str(best.get("videoFormat", "")).lower() == "ts" else "mp4"
-    if ext != "ts":
-        ext = "ts"
+        best_q, best = tracks[0]
+        # Idiomas de audio que reporta el proveedor (p.ej. "spa,spa,eng"). Se expone
+        # en la sesión pública para que la PWA/Roku muestren las pistas disponibles.
+        audio_info = str(best.get("audioInfo") or "").strip()
+        audio_langs = [x.strip().lower() for x in audio_info.split(",") if x.strip()]
+        lic = ""
+        for l in best.get("licenseList") or []:
+            if isinstance(l, dict) and l.get("license"):
+                lic = l["license"]
+                break
+        if not lic:
+            raise RuntimeError("La pista no trae Content-License")
+        media_code = best.get("contentId")
+        ext = "ts" if str(best.get("videoFormat", "")).lower() == "ts" else "mp4"
+        if ext != "ts":
+            ext = "ts"
 
-    slb = portal_call("v14/getSlbInfo", dict(SLB_BEAN), timeout=20)
+        slb = slb_fut.result()
     cands = []
     for cdn in (slb or {}).get("cdn_list") or []:
         if str(cdn.get("tag") or "").lower() != "vod":
@@ -365,12 +389,17 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
         try:
             media_url = transport_url(f"{base}/vod/{media_code}_media.{ext}")
             idxg_url = transport_url(f"{base}/vod/{media_code}_idx.idxg")
-            with metrics.timed("vod.probe"):
-                st, head = _http_get(media_url, hdrs, rng="bytes=0-187", timeout=15, max_bytes=256)
-            if not head.startswith(b"\x47"):
-                raise RuntimeError("media.ts sin sincronía MPEG-TS")
-            with metrics.timed("vod.index"):
-                st2, idx_raw = _http_get(idxg_url, hdrs, timeout=20)
+            with ThreadPoolExecutor(max_workers=2) as cdn_pool:
+                probe_fut = cdn_pool.submit(
+                    _http_get, media_url, hdrs, "bytes=0-187", 15, 256
+                )
+                idx_fut = cdn_pool.submit(_http_get, idxg_url, hdrs, None, 20, None)
+                with metrics.timed("vod.probe"):
+                    st, head = probe_fut.result()
+                if not head.startswith(b"\x47"):
+                    raise RuntimeError("media.ts sin sincronía MPEG-TS")
+                with metrics.timed("vod.index"):
+                    st2, idx_raw = idx_fut.result()
             if len(idx_raw) < 0x62 or idx_raw[4:8] != b"idxg":
                 raise RuntimeError("idxg inválido")
             idx = idxg_mod.parse_idxg(idx_raw)

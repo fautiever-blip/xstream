@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
-import { byId, title, series, tags, type Item, type Settings, type Progress } from './catalog'
+import { byId, title, series, tags, preloadDetailsChunk, preloadMedia, type Item, type Settings, type Progress } from './catalog'
+import { canPlayHevc, preloadHlsEngine } from './hls'
 import { images } from './artwork'
 type State = {
   list: Item[]
@@ -234,10 +235,27 @@ export const detail = (v: Item) => '#/titulo/' + encodeURIComponent(v.contentId)
 export const play = (v: Item, ep = 1) => '#/ver/' + encodeURIComponent(v.contentId) + '/' + ep
 export function Card({ v, progress }: { v: Item; progress?: Progress }) {
   const { save, list } = useApp(),
-    active = list.some((x) => x.contentId === v.contentId)
+    active = list.some((x) => x.contentId === v.contentId),
+    timer = useRef(0)
+  function warm() {
+    preloadDetailsChunk()
+    preloadHlsEngine().catch(() => {})
+    if (!progress) return
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => {
+      preloadMedia('vod', v.contentId, { episode: progress.episode, hevc: canPlayHevc() })
+    }, 220)
+  }
+  useEffect(() => () => window.clearTimeout(timer.current), [])
   return (
     <article className="card">
-      <a href={progress ? play(v, progress.episode) : detail(v)} aria-label={title(v)}>
+      <a
+        href={progress ? play(v, progress.episode) : detail(v)}
+        aria-label={title(v)}
+        onPointerEnter={warm}
+        onFocus={warm}
+        onPointerLeave={() => window.clearTimeout(timer.current)}
+      >
         <div className="cover">
           <Art item={v} />
           <span className="hoverPlay">

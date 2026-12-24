@@ -13,9 +13,15 @@ sub init()
     m.hide.observeField("fire","hideNotice")
     m.pollTimer = m.top.FindNode("linkTimer")
     m.pollTimer.observeField("fire","pollLink")
+    m.preloadTimer = m.top.FindNode("preloadTimer")
+    m.preloadTimer.observeField("fire","firePreload")
     pulse = m.top.FindNode("pulse")
     pulse.observeField("fire","heartbeat")
     pulse.control = "start"
+    di = CreateObject("roDeviceInfo")
+    hevcMain = di.CanDecodeVideo({Codec: "hevc", Profile: "main"})
+    hevcAny = di.CanDecodeVideo({Codec: "hevc"})
+    m.supportsHevc = (hevcMain <> invalid and hevcMain.result = true) or (hevcAny <> invalid and hevcAny.result = true)
     m.registry = CreateObject("roRegistrySection","xstream")
     m.key = m.registry.read("deviceKey")
     m.reqs = {}
@@ -25,6 +31,12 @@ sub init()
     m.last = ""
     m.pin = ""
     m.privateAccess = ""
+    m.pendingPreload = invalid
+    m.lastPreloadTag = ""
+    m.fallbackPath = ""
+    m.triedFallback = false
+    m.nextEpPreloaded = false
+    m.playSpan = invalid
     m.privacyTimer = m.top.findNode("privacyTimer")
     m.privacyTimer.observeField("fire","privateTimeout")
     m.browsing = false
@@ -97,6 +109,7 @@ end sub
 sub callApi(id, path, callback, data = invalid, key = "", auth = false, query = "")
     if m.reqs[id] <> invalid then return
     task = CreateObject("roSGNode", "XstreamApi")
+    task.id = id
     origin = m.origin
     if auth then origin = m.authOrigin
     task.url = origin + path
@@ -269,9 +282,12 @@ end sub
 sub loadView()
     m.pin = ""
     m.busy = true
+    m.preloadTimer.control = "stop"
+    m.pendingPreload = invalid
     body = {}
     body.append(m.state)
     body.client = 6
+    body.hevc = m.supportsHevc
     isGuide = m.state.page="0201" or m.state.page="0302" or m.state.page="0303"
     if isGuide
         if isChannel() then body.tuned=m.playing.item
@@ -397,6 +413,36 @@ sub drawFocus()
     if m.highlight <> invalid and left(m.focus,3)<>"nav" then m.highlight.node.color = "0xD60836FF"
     frame(m.outline,a[0],a[1]-offset,a[2],a[3])
     if left(m.focus,3)<>"nav" and left(m.focus,4)<>"tool" then m.last = m.focus
+    schedulePreload(b)
+end sub
+
+sub schedulePreload(b)
+    m.preloadTimer.control = "stop"
+    if m.key = "" or b = invalid or b.action = invalid then return
+    act = b.action
+    if act.op <> "play" or text(act.item) = "" then return
+    kind = "vod"
+    if text(act.stream) <> "" then kind = text(act.stream)
+    ep = 1
+    if act.episode <> invalid then ep = int(act.episode)
+    m.pendingPreload = {kind: kind, item: text(act.item), episode: ep, access: m.privateAccess, hevc: m.supportsHevc}
+    m.preloadTimer.control = "start"
+end sub
+
+sub firePreload()
+    if m.key = "" or m.pendingPreload = invalid then return
+    tag = m.pendingPreload.kind + ":" + m.pendingPreload.item + ":" + m.pendingPreload.episode.toStr()
+    if tag = m.lastPreloadTag then return
+    m.lastPreloadTag = tag
+    if m.reqs.preload <> invalid
+        m.reqs.preload.unobserveField("result")
+        m.reqs.preload = invalid
+    end if
+    callApi("preload", "/api/v1/tv/preload", "preloadSent", m.pendingPreload, m.key)
+end sub
+
+sub preloadSent(event)
+    m.reqs.preload = invalid
 end sub
 
 sub navigate(act)
@@ -606,17 +652,23 @@ sub startVideo(act,preview=false)
     end if
     m.playing = act
     m.previewPending=preview
+    m.nextEpPreloaded = false
+    m.fallbackPath = ""
+    m.triedFallback = false
     if not preview then m.busy = true
     m.isLive = text(act.stream)="live"
+    m.playSpan = CreateObject("roTimespan")
+    m.playSpan.Mark()
+    emitEvent("play_request")
     if m.isLive
         toast("Conectando con el canal…")
     else
         toast("Preparando vídeo HD…")
     end if
     if text(act.stream)<>""
-        callApi("play","/api/v1/tv/playback/"+act.stream+"/"+act.item,"playLoaded",{access:m.privateAccess},m.key)
+        callApi("play","/api/v1/tv/playback/"+act.stream+"/"+act.item,"playLoaded",{access:m.privateAccess,hevc:m.supportsHevc},m.key)
     else
-        callApi("play","/api/v1/playback/"+act.item,"playLoaded",{episode:act.episode,quality:"720"},m.key)
+        callApi("play","/api/v1/playback/"+act.item,"playLoaded",{episode:act.episode,quality:"720",hevc:m.supportsHevc},m.key)
     end if
 end sub
 
@@ -641,8 +693,16 @@ sub playLoaded(event)
         toast("No se pudo iniciar el vídeo. Pulsa OK para reintentar.")
         return
     end if
-    path = text(r.data.hlsH264)
-    if left(path,10)<>"/hls_h264/" then return
+    hevcPath = text(r.data.hls)
+    h264Path = text(r.data.hlsH264)
+    path = h264Path
+    m.fallbackPath = ""
+    m.triedFallback = false
+    if m.supportsHevc and text(r.data.codec) = "hevc" and left(hevcPath,14) = "/api/v1/media/"
+        path = hevcPath
+        if left(h264Path,10) = "/hls_h264/" then m.fallbackPath = h264Path
+    end if
+    if path = "" or (left(path,10)<>"/hls_h264/" and left(path,14)<>"/api/v1/media/") then return
     agent = CreateObject("roHttpAgent")
     agent.SetCertificatesFile("common:/certs/ca-bundle.crt")
     agent.addHeader("Authorization","Bearer "+m.key)
@@ -680,6 +740,23 @@ sub videoChanged()
     if not m.videoMode then return
     if m.video.state = "finished" or m.video.state = "error"
         failed = m.video.state = "error"
+        if failed and m.fallbackPath <> "" and not m.triedFallback
+            m.triedFallback = true
+            m.started = false
+            stream = m.video.content
+            if stream <> invalid
+                stream.url = m.origin + m.fallbackPath
+                m.video.control = "stop"
+                m.video.content = stream
+                m.video.control = "play"
+                return
+            end if
+        end if
+        if failed
+            emitEvent("play_error")
+        else if m.started
+            emitEvent("play_end")
+        end if
         if isChannel()
             stopChannel()
             m.page.visible=true
@@ -693,7 +770,9 @@ sub videoChanged()
         if m.transport.visible then drawTransport()
         if m.video.state = "playing" and not m.started
             m.started=true
-            emitEvent("first_frame")
+            ms = -1
+            if m.playSpan <> invalid then ms = m.playSpan.TotalMilliseconds()
+            emitEvent("first_frame", ms)
         end if
     end if
 end sub
@@ -736,6 +815,8 @@ end sub
 sub closeVideo()
     m.transport.visible = false
     m.tick.control = "stop"
+    if m.started then emitEvent("play_end")
+    m.started = false
     progress()
     restoreDetail()
     m.videoMode = false
@@ -773,12 +854,16 @@ sub heartbeat()
     emitEvent("heartbeat")
 end sub
 
-sub emitEvent(name)
-    if m.key<>"" then callApi("ping","/api/v1/events","pingSent",{name:name},m.key)
+sub emitEvent(name, startupMs = -1)
+    if m.key = "" then return
+    payload = {name: name}
+    if startupMs >= 0 then payload.startup_ms = int(startupMs)
+    callApi("ping_" + name,"/api/v1/events","pingSent",payload,m.key)
 end sub
 
 sub pingSent(event)
-    m.reqs.ping = invalid
+    nodeId = event.GetNode()
+    if nodeId <> "" then m.reqs.Delete(nodeId)
     if event.getData().status=401
         eraseDevice()
         if m.videoMode then closeVideo()
@@ -924,6 +1009,16 @@ sub updateTransport()
 end sub
 
 sub tickPlayer()
+    if not m.isLive and not m.nextEpPreloaded and m.playing <> invalid and m.key <> "" and text(m.playing.stream) = ""
+        dur = m.video.duration
+        curPos = m.video.position
+        if dur > 30 and (dur - curPos) <= 90 and m.reqs.preload = invalid
+            m.nextEpPreloaded = true
+            nextEp = 2
+            if m.playing.episode <> invalid then nextEp = int(m.playing.episode) + 1
+            callApi("preload", "/api/v1/tv/preload", "preloadSent", {kind: "vod", item: text(m.playing.item), episode: nextEp, hevc: m.supportsHevc}, m.key)
+        end if
+    end if
     if not m.transport.visible then return
     updateTransport()
     if m.video.state="playing" then m.timeout=m.timeout-1

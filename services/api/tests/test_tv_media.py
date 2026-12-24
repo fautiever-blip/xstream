@@ -271,3 +271,78 @@ class TVMedia(TestCase):
             self.assertEqual([c["action"]["op"] for c in screen["controls"]], ["track"]*3 + ["resume"])
             self.assertIn("Sin pistas disponibles", str(self.view(page)))
         self.assertIn("Tamaño", str(self.view("0814")))
+
+    def test_hevc_direct_negotiation_and_fallback(self):
+        seen_paths = []
+        def upstream(req):
+            seen_paths.append(req.url.path)
+            if req.url.path == "/api/play/hevc1":
+                return httpx.Response(200, json={
+                    "sessionId": "hevc1",
+                    "hls": "/hls/hevc1.m3u8",
+                    "hlsH264": "/hls_h264/hevc1.m3u8",
+                    "encodeFormat": "h265",
+                    "audioInfo": "spa,eng",
+                })
+            if req.url.path == "/hls/hevc1.m3u8":
+                return httpx.Response(200, text="#EXTM3U\n#EXTINF:4,\n/seg/hevc1/0.ts\n")
+            if req.url.path == "/hls_h264/hevc1.m3u8":
+                return httpx.Response(200, text="#EXTM3U\n#EXTINF:4,\n/seg_h264/hevc1/0.ts\n")
+            if req.url.path == "/seg/hevc1/0.ts":
+                return httpx.Response(200, content=b"hevc-ts")
+            if req.url.path == "/seg_h264/hevc1/0.ts":
+                return httpx.Response(200, content=b"h264-ts")
+            raise AssertionError(req.url)
+
+        app = self.client.app.state
+        app.catalog = None
+        app.upstream._transport = httpx.MockTransport(upstream)
+        with patch("xstream.audio_tracks._probe", return_value=["spa", "eng"]):
+            res = self.client.post("/api/v1/playback/hevc1", json={"hevc": True}, headers=self.tv)
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertEqual(data["codec"], "hevc")
+            self.assertTrue(data["hls"].startswith("/api/v1/media/"))
+            self.assertTrue(data["hlsH264"].startswith("/hls_h264/"))
+
+            master = self.client.get(data["hls"], headers=self.tv).text
+            self.assertIn("hvc1.1.6.L93.B0", master)
+            v_pl = master.splitlines()[-1]
+            seg_url = self.client.get(v_pl, headers=self.tv).text.splitlines()[-1]
+            with patch("xstream.audio_tracks.remux", return_value=b"hevc-video-only") as remux:
+                self.assertEqual(self.client.get(seg_url, headers=self.tv).content, b"hevc-video-only")
+                remux.assert_called_once_with(b"hevc-ts", ["-map", "0:v:0", "-map", "0:s?"])
+
+            # Fallback grant still serves H.264 playlist/segments on the same session
+            fb_master = self.client.get(data["hlsH264"], headers=self.tv).text
+            self.assertIn("avc1.4d401f", fb_master)
+            fb_pl = fb_master.splitlines()[-1]
+            fb_seg = self.client.get(fb_pl, headers=self.tv).text.splitlines()[-1]
+            with patch("xstream.audio_tracks.remux", return_value=b"h264-video-only"):
+                self.assertEqual(self.client.get(fb_seg, headers=self.tv).content, b"h264-video-only")
+        self.assertIn("/seg/hevc1/0.ts", seen_paths)
+
+    def test_preload_endpoints_require_auth_and_queue(self):
+        seen = []
+        def upstream(req):
+            seen.append((req.url.path, str(req.url.query)))
+            if req.url.path == "/api/live":
+                return origin(req)
+            if req.url.path.startswith("/api/live/play/"):
+                return origin(req)
+            if req.url.path == "/api/play/vod1":
+                return httpx.Response(200, json={"sessionId": "vod1", "hlsH264": "/hls_h264/vod1.m3u8"})
+            return httpx.Response(200, text="#EXTM3U\n#EXTINF:4,\n/seg/vod1/0.ts\n")
+
+        app = self.client.app.state
+        app.catalog = None
+        app.upstream._transport = httpx.MockTransport(upstream)
+        self.assertEqual(self.client.post("/api/v1/preload", json={"kind": "vod", "key": "vod1"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/v1/tv/preload", json={"kind": "vod", "item": "vod1"}).status_code, 401)
+        r_vod = self.client.post("/api/v1/tv/preload", json={"kind": "vod", "item": "vod1", "episode": 2, "hevc": True}, headers=self.tv)
+        self.assertEqual(r_vod.status_code, 202)
+        r_live = self.client.post("/api/v1/preload", json={"kind": "live", "key": digest("☆ TV+")}, headers=self.tv)
+        self.assertEqual(r_live.status_code, 202)
+        # Wait briefly via TestClient event loop by doing one more quick request
+        self.client.get("/api/v1/health")
+        self.assertTrue(any(p == "/api/play/vod1" and "hevc=1" in q for p, q in seen))

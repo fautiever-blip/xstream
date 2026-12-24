@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import secrets
 import time
 import urllib.parse
-from .media import MediaPolicyError, check_url, probe, transport_url
+from .media import MediaClient, MediaPolicyError, check_url, probe, read_bounded, transport_url
 
 from . import config
 from .metrics import metrics
@@ -40,35 +41,40 @@ def resolve_live(channel_code: str, title: str | None = None) -> dict:
     if not code:
         raise RuntimeError("channelCode vacío")
 
-    # 1) Señal actual del canal: playCode + license (rotación de semillas).
-    play = portal_call(
-        "v4/startPlayLive",
-        {"channelCode": code, "columnId": 0, "type": "1"},
-        timeout=20,
-    )
+    # 1) Señal actual + CDNs en paralelo (independientes en PortalCore).
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        play_fut = pool.submit(
+            portal_call,
+            "v4/startPlayLive",
+            {"channelCode": code, "columnId": 0, "type": "1"},
+            20,
+        )
+        slb_fut = pool.submit(
+            portal_call,
+            "v14/getSlbInfo",
+            {
+                "hasPay": "0",
+                "userIdentity": "1",
+                "type": "merge",
+                "appVer": portal_live.LIVE_APP_VERSION,
+                "lang": "es",
+                "encMediaSupported": 1,
+                "liveCodeList": [code],
+                "appParams": "",
+                "reserve1": "02:00:00:00:00:00",
+                "pipFlag": "0",
+            },
+            20,
+        )
+        play = play_fut.result()
+        slb = slb_fut.result()
+
     signal = portal_live.live_signal(play)
     if not signal:
         raise RuntimeError(f"startPlayLive no devolvió señal para {code}")
     play_code = signal.get("playCode") or code
     license_ = signal["license"]
 
-    # 2) CDNs de directo (firma cfl; fallback a cualquier url_list con token).
-    slb = portal_call(
-        "v14/getSlbInfo",
-        {
-            "hasPay": "0",
-            "userIdentity": "1",
-            "type": "merge",
-            "appVer": portal_live.LIVE_APP_VERSION,
-            "lang": "es",
-            "encMediaSupported": 1,
-            "liveCodeList": [code],
-            "appParams": "",
-            "reserve1": "02:00:00:00:00:00",
-            "pipFlag": "0",
-        },
-        timeout=20,
-    )
     cdns = portal_live.live_cdns(slb)
     if not cdns:
         raise RuntimeError(f"getSlbInfo no expuso CDN live cfl para {code}")
@@ -153,7 +159,7 @@ _startup = OrderedDict()
 
 def take_playlist(session):
     entry = _startup.pop(session["sessionId"], None)
-    if entry and entry[0] is session and time.monotonic() - entry[1] < 1.0:
+    if entry and entry[0] is session and time.monotonic() - entry[1] < 1.5:
         return entry[2]
     return None
 
@@ -163,6 +169,7 @@ async def resolve_and_store_live(
     channel_code: str,
     title: str | None = None,
     force: bool = False,
+    media=None,
 ) -> tuple[dict, bool]:
     session_id = LIVE_SESSION_PREFIX + str(channel_code).strip()
     if not force:
@@ -183,6 +190,8 @@ async def resolve_and_store_live(
             _startup.move_to_end(session_id)
             if len(_startup) > 32:
                 _startup.popitem(last=False)
+            if media is not None:
+                prefetch_live_segments(initial[1], session_id, sess, media)
         return sess
 
     return await _sf.do(("live", session_id), factory), False
@@ -294,3 +303,103 @@ def rewrite_live_playlist(body: bytes, sid: str, session: dict) -> bytes:
     if not count:
         raise MediaPolicyError("Lista sin segmentos")
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# Caché RAM y prefetch de segmentos en vivo
+# --------------------------------------------------------------------------- #
+_live_seg_cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
+_live_inflight: dict[str, asyncio.Future] = {}
+_live_prefetch_sem: asyncio.Semaphore | None = None
+
+
+def _get_live_prefetch_sem() -> asyncio.Semaphore:
+    global _live_prefetch_sem
+    if _live_prefetch_sem is None:
+        _live_prefetch_sem = asyncio.Semaphore(4)
+    return _live_prefetch_sem
+
+
+def get_cached_live_segment(seg_url: str) -> tuple[bytes, str] | None:
+    entry = _live_seg_cache.get(seg_url)
+    if not entry:
+        return None
+    exp, data, content_type = entry
+    if exp <= time.monotonic():
+        _live_seg_cache.pop(seg_url, None)
+        return None
+    _live_seg_cache.move_to_end(seg_url)
+    return data, content_type
+
+
+def put_cached_live_segment(
+    seg_url: str, data: bytes, content_type: str = "video/MP2T"
+) -> None:
+    if not data or len(data) > 16 * 1024 * 1024:
+        return
+    now = time.monotonic()
+    while _live_seg_cache:
+        oldest = next(iter(_live_seg_cache))
+        if _live_seg_cache[oldest][0] > now and len(_live_seg_cache) < config.LIVE_RAM_SEG_CACHE_MAX:
+            break
+        _live_seg_cache.pop(oldest, None)
+    _live_seg_cache[seg_url] = (now + config.LIVE_SEG_CACHE_TTL, data, content_type)
+    _live_seg_cache.move_to_end(seg_url)
+
+
+def get_inflight_live_segment(seg_url: str) -> asyncio.Future | None:
+    return _live_inflight.get(seg_url)
+
+
+def prefetch_live_segments(body: bytes, sid: str, session: dict, media_client) -> None:
+    """Prefetch en background de los últimos segmentos del borde en vivo."""
+    if not valid_live_session(session, sid) or not body.startswith(b"#EXTM3U"):
+        return
+    if not isinstance(media_client, MediaClient) and not getattr(media_client, "allow_prefetch", None) is True:
+        return
+    urls: list[str] = []
+    for raw in body.decode("utf-8", "replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            urls.append(_segment_url(line, session))
+        except MediaPolicyError:
+            continue
+    if not urls:
+        return
+    targets = urls[-config.LIVE_PREFETCH_SEGMENTS :]
+    # Empezar por el segmento donde arrancan la mayoría de los reproductores (n-2 / n-3).
+    for url in targets:
+        if get_cached_live_segment(url) is not None or url in _live_inflight:
+            continue
+
+        async def _download(target_url: str = url) -> tuple[bytes, str] | None:
+            sem = _get_live_prefetch_sem()
+            async with sem:
+                resp = None
+                try:
+                    with metrics.timed("live.prefetch"):
+                        resp = await media_client.open_stream(
+                            target_url, signed_headers(session)
+                        )
+                        if resp.status not in (200, 206):
+                            resp.release()
+                            return None
+                        ct = resp.headers.get("Content-Type", "video/MP2T")
+                        async with resp:
+                            data = await read_bounded(resp, 16 * 1024 * 1024)
+                    put_cached_live_segment(target_url, data, ct)
+                    return data, ct
+                except Exception:  # noqa: BLE001
+                    if resp is not None:
+                        try:
+                            resp.release()
+                        except Exception:
+                            pass
+                    return None
+                finally:
+                    _live_inflight.pop(target_url, None)
+
+        fut = asyncio.ensure_future(_download())
+        _live_inflight[url] = fut

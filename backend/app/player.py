@@ -155,15 +155,36 @@ class Player:
             while len(self._ram) > config.RAM_SEG_CACHE_MAX:
                 self._ram.popitem(last=False)
 
-    def _key(self, session: dict, index: int) -> tuple:
+    def _key(self, session: dict, index: int, mode: str = _ENCODER_VERSION) -> tuple:
         return (
             session["sessionId"],
             session.get("mediaCode"),
             index,
-            _ENCODER_VERSION,
+            mode,
         )
 
     # -- obtención de segmento ------------------------------------------- #
+    async def raw_segment(self, session: dict, index: int, priority: str = "hi") -> bytes:
+        segs = session.get("segments", [])
+        if index < 0 or index >= len(segs):
+            raise ValueError("segment out of range")
+        key = self._key(session, index, "raw-v1")
+
+        cached = self._ram_get(key)
+        if cached is not None:
+            metrics.hit()
+            return cached
+
+        fname = self._disk.filename(key)
+        data = self._disk.get(fname)
+        if data is not None:
+            metrics.hit()
+            self._ram_put(key, data)
+            return data
+
+        metrics.miss()
+        return await self._single_flight(key, session, segs[index], priority, transcode=False)
+
     async def segment(self, session: dict, index: int, priority: str = "hi") -> bytes:
         segs = session.get("segments", [])
         if index < 0 or index >= len(segs):
@@ -183,13 +204,18 @@ class Player:
             return data
 
         metrics.miss()
-        return await self._single_flight(key, session, segs[index], priority)
+        return await self._single_flight(key, session, segs[index], priority, transcode=True)
 
-    async def _single_flight(self, key, session, sg, priority) -> bytes:
+    async def _single_flight(self, key, session, sg, priority, transcode: bool = True) -> bytes:
         async with self._inflight_lock:
             fut = self._inflight.get(key)
             if fut is None:
-                fut = asyncio.ensure_future(self._fetch_transcode(key, session, sg, priority))
+                coro = (
+                    self._fetch_transcode(key, session, sg, priority)
+                    if transcode
+                    else self._fetch_raw(key, session, sg)
+                )
+                fut = asyncio.ensure_future(coro)
                 self._inflight[key] = fut
         try:
             return await fut
@@ -198,15 +224,16 @@ class Player:
                 if self._inflight.get(key) is fut:
                     self._inflight.pop(key, None)
 
-    async def _fetch_transcode(self, key, session, sg, priority) -> bytes:
+    async def _fetch_raw(self, key, session, sg) -> bytes:
         start = sg["offset"]
         end = sg["offset"] + sg["size"] - 1
         data = None
         last_err = None
+        metric_name = "vod.first.download" if key[2] == 0 else "vod.download"
         # Reintento ante fallos transitorios del CDN (licencia/rango).
         for attempt in range(2):
             try:
-                with metrics.timed("vod.first.download" if key[2] == 0 else "vod.download"):
+                with metrics.timed(metric_name):
                     data = await self.media.fetch_range(
                         session["mediaUrl"], session.get("headers"), start, end
                     )
@@ -218,6 +245,12 @@ class Player:
             raise RuntimeError("CDN fetch failed: " + repr(last_err)[:160])
         if len(data) != sg["size"]:
             raise RuntimeError(f"segment fetch short: {len(data)} != {sg['size']}")
+        self._ram_put(key, data)
+        self._disk.put(self._disk.filename(key), data)
+        return data
+
+    async def _fetch_transcode(self, key, session, sg, priority) -> bytes:
+        data = await self.raw_segment(session, key[2], priority=priority)
         start_sec = sg["start_ms"] / 1000.0
         executor = self._hi if priority == "hi" else self._lo
         loop = asyncio.get_running_loop()
@@ -228,30 +261,36 @@ class Player:
         return out
 
     # -- prewarm / prefetch ---------------------------------------------- #
-    def prewarm(self, session: dict) -> None:
+    def prewarm(self, session: dict, transcode: bool = True) -> None:
         """Prioriza la primera imagen antes de ocupar los workers con el resto."""
         count = min(config.PREWARM_SEGMENTS, len(session.get("segments", [])))
         if count:
-            asyncio.create_task(self._start(session, count))
+            asyncio.create_task(self._start(session, count, transcode))
 
-    async def _start(self, session: dict, count: int) -> None:
+    async def _start(self, session: dict, count: int, transcode: bool = True) -> None:
         try:
-            await self.segment(session, 0, priority="hi")
+            if transcode:
+                await self.segment(session, 0, priority="hi")
+            else:
+                await self.raw_segment(session, 0, priority="hi")
         except Exception:
             # La petición real tiene su propio manejo de errores y puede reintentar.
             return
         for i in range(1, count):
-            asyncio.create_task(self._guarded(session, i))
+            asyncio.create_task(self._guarded(session, i, transcode))
 
-    def prefetch(self, session: dict, index: int) -> None:
+    def prefetch(self, session: dict, index: int, transcode: bool = True) -> None:
         """Prefetch de index+1..index+PREFETCH_AHEAD (prioridad baja)."""
         total = len(session.get("segments", []))
         for i in range(index + 1, min(index + 1 + config.PREFETCH_AHEAD, total)):
-            asyncio.ensure_future(self._guarded(session, i))
+            asyncio.ensure_future(self._guarded(session, i, transcode))
 
-    async def _guarded(self, session: dict, index: int) -> None:
+    async def _guarded(self, session: dict, index: int, transcode: bool = True) -> None:
         try:
-            await self.segment(session, index, priority="lo")
+            if transcode:
+                await self.segment(session, index, priority="lo")
+            else:
+                await self.raw_segment(session, index, priority="lo")
         except Exception:
             # el prewarm/prefetch nunca debe romper la petición real
             return

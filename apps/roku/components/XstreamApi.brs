@@ -20,6 +20,7 @@ sub request()
     if sent
         timeout = 15000
         if Instr(1, m.top.url, "/playback/") > 0 then timeout = 98000
+        if Instr(1, m.top.url, "/preload") > 0 then timeout = 8000
         event = Wait(timeout, port)
         if Type(event) = "roUrlEvent"
             response.status = event.GetResponseCode()

@@ -28,7 +28,7 @@
 	encode gzip
 	@serviceWorker path /sw.js / /index.html /manifest.webmanifest /vincular/*
 	header @serviceWorker Cache-Control "no-cache"
-	@tvDownloads path /x.apk /tv.apk /roku.zip /Xstream-Roku-0.5.zip /Xstream-AndroidTV-0.5-release.apk
+	@tvDownloads path /x.apk /tv.apk /roku.zip /Xstream-Roku-0.5.zip /Xstream-AndroidTV-0.5-release.apk /Xstream-Roku-0.6.zip /Xstream-AndroidTV-0.6-release.apk /Xstream-Roku-0.7.zip /Xstream-AndroidTV-0.7-release.apk
 	header @tvDownloads Cache-Control "no-store"
 	@newBuild path /assets/*
 	header @newBuild Cache-Control "public, max-age=31536000, immutable"

@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { getFeatured } from './api'
-import { selection, title, getVod, type Item } from './catalog'
+import { selection, title, getVod, preloadDetailsChunk, preloadMedia, type Item } from './catalog'
+import { canPlayHevc, preloadHlsEngine } from './hls'
 import { Icon, Save, Meta, Shelf, detail, play, useApp, Banner } from './ui'
 export const collections: Record<string, { label: string; items: typeof selection }> = {
   tendencias: {
@@ -63,7 +64,19 @@ function Hero() {
           <Meta v={v} />
           <p>{v.description}</p>
           <div className="buttons">
-            <a className="btn primary" href={play(v)}>
+            <a
+              className="btn primary"
+              href={play(v)}
+              onPointerEnter={() => {
+                preloadDetailsChunk()
+                preloadHlsEngine().catch(() => {})
+                preloadMedia('vod', v.contentId, { episode: 1, hevc: canPlayHevc() })
+              }}
+              onFocus={() => {
+                preloadDetailsChunk()
+                preloadHlsEngine().catch(() => {})
+              }}
+            >
               <Icon name="play" variant="solid" size={22} />
               Reproducir
             </a>

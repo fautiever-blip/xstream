@@ -24,7 +24,7 @@ from .accounts import account_context, hash_password, limit as auth_limit, route
 from .catalog import Catalog
 from .config import CATALOG_DB
 from .store import Store
-from .protected_media import issue_grant, router as media_router, setup_media
+from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from . import library, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
@@ -71,6 +71,15 @@ class Playback(BaseModel):
     episode: Annotated[int, Field(ge=1, le=10000)] = 1
     quality: Literal["720", "1080"] = "720"
     retry: bool = False
+    hevc: bool = False
+    model_config = {"extra": "forbid"}
+
+
+class Preload(BaseModel):
+    kind: Literal["vod", "live"] = "vod"
+    key: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]{1,128}$")]
+    episode: Annotated[int, Field(ge=1, le=10000)] = 1
+    hevc: bool = False
     model_config = {"extra": "forbid"}
 
 
@@ -117,6 +126,8 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.guide_until = 0
         app.state.direct_live = os.getenv("XSTREAM_DIRECT_LIVE") == "1"
         app.state.preparing = {}
+        app.state.preloading = {}
+        app.state.preload_sem = asyncio.Semaphore(4)
         app.state.live_segments = OrderedDict()
         app.state.live_windows = OrderedDict()
         app.state.audio_tracks = OrderedDict()
@@ -150,9 +161,10 @@ def create_app(db=CATALOG_DB, state_db=None):
                 yield
             finally:
                 pending = list(app.state.preparing.values())
-                for task in pending:
+                preloads = [task for _, task in app.state.preloading.values()]
+                for task in pending + preloads:
                     task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+                await asyncio.gather(*(pending + preloads), return_exceptions=True)
                 if app.state.catalog:
                     app.state.catalog.close()
 
@@ -347,14 +359,38 @@ def create_app(db=CATALOG_DB, state_db=None):
                 raise HTTPException(400, "El episodio no está disponible")
         try:
             session = await legacy(request, f"/api/play/{key}", "POST", {
-                "quality": "720", "episode": data.episode, "force": int(data.retry),
+                "quality": "720", "episode": data.episode, "force": int(data.retry), "hevc": int(data.hevc),
             })
         except HTTPException as exc:
             if exc.status_code != 502:
                 raise
             raise HTTPException(503, "El proveedor no pudo preparar este título en HD. Inténtalo otra vez.") from exc
-        result = issue_grant(request, session, account, web_session)
+        result = issue_grant(request, session, account, web_session, hevc=data.hevc)
         return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
+
+    @app.post("/api/v1/preload", status_code=202)
+    async def preload(data: Preload, request: Request, credentials: Credentials):
+        auth_limit(request, "preload", 120)
+        if credentials:
+            device(request, credentials)
+        else:
+            account = account_context(request)
+            if not account:
+                raise HTTPException(401, "Inicia sesión en Xstream para precargar")
+            if not account["entitled"]:
+                raise HTTPException(403, "La cuenta necesita una suscripción activa")
+        if data.kind == "live":
+            ch = (await tv_media.channels(request.app.state)).get(data.key)
+            if not ch or ch["restricted"]:
+                raise HTTPException(404, "Canal no disponible")
+            schedule_preload(request.app.state, kind="live", key=ch["channelCode"], hevc=data.hevc)
+        else:
+            if overrides(request).get(data.key, {}).get("hidden"):
+                raise HTTPException(404, "Título no disponible")
+            if request.app.state.catalog is not None and request.app.state.catalog.get_item(data.key) is None:
+                raise HTTPException(404, "Título no disponible")
+            schedule_preload(request.app.state, kind="vod", key=data.key, episode=data.episode, hevc=data.hevc)
+        return JSONResponse({"queued": True}, status_code=202, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/v1/events", status_code=204)
     def event(data: Event, request: Request, account=Depends(device)):

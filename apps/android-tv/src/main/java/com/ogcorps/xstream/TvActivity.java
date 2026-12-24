@@ -3,9 +3,13 @@ package com.ogcorps.xstream;
 import android.app.Activity;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.LruCache;
 import android.view.*;
@@ -13,8 +17,9 @@ import android.widget.*;
 import androidx.media3.common.*;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.ui.PlayerView;
 import java.io.*;
 import java.net.*;
@@ -81,8 +86,22 @@ public final class TvActivity extends Activity {
   TextView clock, pinText, notice;
   JSONObject state = obj("page", "0202"), playing, view;
   String token = "", focus = "", last = "", pin = "", prefs = "000000";
-  boolean busy, failed, linking, overlay;
+  boolean busy, failed, linking, overlay, hevcSupported, firstFrameSent, triedFallback, nextEpPreloaded;
   int generation, videoDepth;
+  long playStartMs;
+  String fallbackPath = "", lastPreloadTag = "";
+  long lastPreloadMs;
+  JSONObject pendingPreload;
+  final Runnable firePreload = () -> {
+    if (pendingPreload == null || token.isEmpty()) return;
+    JSONObject body = pendingPreload;
+    String tag = body.optString("kind") + ":" + body.optString("item") + ":" + body.optInt("episode", 1);
+    long now = SystemClock.elapsedRealtime();
+    if (tag.equals(lastPreloadTag) && now - lastPreloadMs < 25_000L) return;
+    lastPreloadTag = tag;
+    lastPreloadMs = now;
+    request("tv/preload", body, r -> {});
+  };
   Entry beforeVideo;
 
   final PlaybackTracks tracks = new PlaybackTracks();
@@ -109,9 +128,23 @@ public final class TvActivity extends Activity {
     }
   }
 
+  static boolean detectHevc() {
+    try {
+      MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+      for (MediaCodecInfo info : list.getCodecInfos()) {
+        if (info.isEncoder()) continue;
+        for (String type : info.getSupportedTypes()) {
+          if (MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(type)) return true;
+        }
+      }
+    } catch (Exception ignored) {}
+    return false;
+  }
+
   @Override
   public void onCreate(Bundle saved) {
     super.onCreate(saved);
+    hevcSupported = detectHevc();
     token = DeviceSession.read(this);
     getWindow().getDecorView().setSystemUiVisibility(5894);
     host = new FrameLayout(this);
@@ -338,6 +371,8 @@ public final class TvActivity extends Activity {
   }
 
   void load() {
+    ui.removeCallbacks(firePreload);
+    pendingPreload = null;
     String screen = state.optString("page");
     boolean restricted = screen.equals("1201") || screen.equals("1202");
     if (!restricted && !overlay) lockPrivate();
@@ -347,7 +382,7 @@ public final class TvActivity extends Activity {
       showPage();
       fromFull = false;
     }
-    JSONObject body = obj("client", 6);
+    JSONObject body = obj("client", 6, "hevc", hevcSupported);
     if (guide && isChannel()) put(body, "tuned", playing.optString("item"));
     for (Iterator<String> it = state.keys(); it.hasNext(); ) {
       String name = it.next();
@@ -471,6 +506,21 @@ public final class TvActivity extends Activity {
     if (highlight != null && !focus.startsWith("nav")) highlight.setBackgroundColor(0xffd60836);
     frame.setLayoutParams(params(x - 9, y - 9 - move, w + 18, h + 18));
     if (!focus.startsWith("nav") && !focus.startsWith("tool")) last = focus;
+    schedulePreload(actions.get(focus));
+  }
+
+  void schedulePreload(JSONObject control) {
+    ui.removeCallbacks(firePreload);
+    if (token.isEmpty() || control == null) return;
+    JSONObject act = control.optJSONObject("action");
+    if (act == null || !"play".equals(act.optString("op"))) return;
+    String item = act.optString("item");
+    if (item.isEmpty()) return;
+    String stream = act.optString("stream");
+    String kind = stream.isEmpty() ? "vod" : stream;
+    int ep = act.optInt("episode", 1);
+    pendingPreload = obj("kind", kind, "item", item, "episode", ep, "access", privateAccess, "hevc", hevcSupported);
+    ui.postDelayed(firePreload, 300);
   }
 
   void navigate(JSONObject next, String op) {
@@ -838,12 +888,18 @@ public final class TvActivity extends Activity {
     if (!preview) busy = true;
     String stream = action.optString("stream");
     boolean live = "live".equals(stream);
+    playStartMs = SystemClock.elapsedRealtime();
+    firstFrameSent = false;
+    triedFallback = false;
+    fallbackPath = "";
+    nextEpPreloaded = false;
+    request("events", obj("name", "play_request"), r -> {});
     toast(live ? "Conectando con el canal…" : "Preparando vídeo HD…");
     String route = stream.isEmpty() ? "playback/" : "tv/playback/" + stream + "/";
     request(
         route + action.optString("item"),
-        stream.isEmpty() ? obj("episode", action.optInt("episode", 1), "quality", "720")
-                         : obj("access", privateAccess),
+        stream.isEmpty() ? obj("episode", action.optInt("episode", 1), "quality", "720", "hevc", hevcSupported)
+                         : obj("access", privateAccess, "hevc", hevcSupported),
         r -> {
           if (epoch != tuneEpoch) return;
           previewPending = false;
@@ -858,8 +914,12 @@ public final class TvActivity extends Activity {
             link();
             return;
           }
-          String path = r.optString("hlsH264");
-          if (!path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8")) {
+          String hevcPath = r.optString("hls");
+          String h264Path = r.optString("hlsH264");
+          boolean useHevc = hevcSupported && "hevc".equals(r.optString("codec")) && hevcPath.startsWith("/api/v1/media/");
+          String path = useHevc ? hevcPath : h264Path;
+          fallbackPath = useHevc && h264Path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8") ? h264Path : "";
+          if (!(path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8") || path.matches("/api/v1/media/[A-Za-z0-9_-]{43}/master\\.m3u8"))) {
             if (action.optBoolean("guide")) put(state,"manual",true);
             toast(live ? "Canal temporalmente no disponible" : "No se pudo iniciar el vídeo.");
             return;
@@ -869,21 +929,51 @@ public final class TvActivity extends Activity {
           video.setUseController(!action.optBoolean("guide"));
           DefaultHttpDataSource.Factory http =
               new DefaultHttpDataSource.Factory()
+                  .setConnectTimeoutMs(8000)
+                  .setReadTimeoutMs(15000)
                   .setDefaultRequestProperties(
                       Collections.singletonMap("Authorization", "Bearer " + token));
+          DefaultLoadControl loadControl =
+              new DefaultLoadControl.Builder()
+                  .setBufferDurationsMs(15000, 30000, live ? 600 : 500, 1500)
+                  .setPrioritizeTimeOverSizeThresholds(true)
+                  .build();
           player =
               new ExoPlayer.Builder(this)
-                  .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
+                  .setLoadControl(loadControl)
+                  .setMediaSourceFactory(new HlsMediaSource.Factory(http).setAllowChunklessPreparation(true))
                   .build();
           player.addListener(
               new Player.Listener() {
+                public void onRenderedFirstFrame() {
+                  if (!firstFrameSent) {
+                    firstFrameSent = true;
+                    int startup = (int) Math.max(0L, Math.min(180000L, SystemClock.elapsedRealtime() - playStartMs));
+                    request("events", obj("name", "first_frame", "startup_ms", startup), ignored -> {});
+                  }
+                }
+
                 public void onPlayerError(PlaybackException e) {
+                  if (!fallbackPath.isEmpty() && !triedFallback && player != null) {
+                    triedFallback = true;
+                    firstFrameSent = false;
+                    MediaItem fb = MediaItem.fromUri(HOST + fallbackPath);
+                    if (live) player.setMediaItem(fb);
+                    else player.setMediaItem(fb, action.optLong("start", 0) * 1000L);
+                    player.prepare();
+                    player.play();
+                    return;
+                  }
+                  request("events", obj("name", "play_error"), ignored -> {});
                   stopVideo();
                   toast("Error de reproducción. Intenta de nuevo.");
                 }
 
                 public void onPlaybackStateChanged(int s) {
-                  if (s == Player.STATE_ENDED) stopVideo();
+                  if (s == Player.STATE_ENDED) {
+                    if (firstFrameSent) request("events", obj("name", "play_end"), ignored -> {});
+                    stopVideo();
+                  }
                 }
               });
           video.setPlayer(player);
@@ -902,6 +992,12 @@ public final class TvActivity extends Activity {
 
   void report() {
     if (player == null || playing == null || playing.has("stream") || player.getDuration() <= 0 || token.isEmpty()) return;
+    long dur = player.getDuration();
+    long pos = player.getCurrentPosition();
+    if (!nextEpPreloaded && dur > 30_000L && dur - pos <= 90_000L) {
+      nextEpPreloaded = true;
+      request("tv/preload", obj("kind", "vod", "item", playing.optString("item"), "episode", playing.optInt("episode", 1) + 1, "hevc", hevcSupported), r -> {});
+    }
     request(
         "tv/change",
         obj(
@@ -912,9 +1008,9 @@ public final class TvActivity extends Activity {
             "episode",
             playing.optInt("episode", 1),
             "position",
-            player.getCurrentPosition() / 1000,
+            pos / 1000,
             "duration",
-            player.getDuration() / 1000),
+            dur / 1000),
         r -> {});
   }
 
@@ -930,6 +1026,10 @@ public final class TvActivity extends Activity {
     tuneEpoch++;
     previewPending = false;
     browsing = false;
+    if (firstFrameSent && !token.isEmpty()) {
+      request("events", obj("name", "play_end"), ignored -> {});
+    }
+    firstFrameSent = false;
     hideBanner.run();
     video.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
     video.setPlayer(null);

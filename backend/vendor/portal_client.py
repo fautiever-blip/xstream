@@ -119,8 +119,9 @@ def load_seeds(force: bool = False) -> list:
         try:
             with open(SEEDS_FILE, encoding="utf-8") as f:
                 o = json.load(f)
-            if now - o.get("fetchedAt", 0) < 1800 and o.get("seeds"):
-                return o["seeds"]
+            fresh = [s for s in o.get("seeds", []) if int(s.get("exp", 0)) > now + 60]
+            if now - o.get("fetchedAt", 0) < 1800 and len(fresh) >= 5:
+                return fresh
         except Exception:
             pass
     try:
@@ -133,7 +134,7 @@ def load_seeds(force: bool = False) -> list:
     except Exception:
         if os.path.exists(SEEDS_FILE):
             with open(SEEDS_FILE, encoding="utf-8") as f:
-                return json.load(f).get("seeds", [])
+                return [s for s in json.load(f).get("seeds", []) if int(s.get("exp", 0)) > now]
         raise
 
 
@@ -193,7 +194,7 @@ class Session:
                 },
             )
             try:
-                r = _PORTAL.open(req, timeout=timeout)
+                r = _PORTAL.open(req, timeout=min(float(timeout), 8.0))
                 raw = r.read().decode("utf-8", "replace")
                 o = json.loads(raw)
             except Exception as e:  # noqa: BLE001 - se rota de host

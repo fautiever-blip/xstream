@@ -13,6 +13,7 @@
     <Group id="notice"/>
     <Timer id="pulse" repeat="true" duration="30"/>
     <Timer id="linkTimer" repeat="true" duration="4"/>
+    <Timer id="preloadTimer" duration="0.35"/>
     <Timer id="hide" duration="3"/>
   </children>
 </component>

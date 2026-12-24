@@ -1,7 +1,7 @@
 import { Select } from './Select'
 import { useState, useEffect, useRef } from 'react'
 import type Hls from 'hls.js'
-import { createEngine } from './hls'
+import { canPlayHevc, createEngine, preloadHlsEngine } from './hls'
 import {
   base,
   byId,
@@ -11,6 +11,7 @@ import {
   tags,
   title,
   playSession,
+  preloadMedia,
   getVodDetail,
   getSimilar,
   type Item,
@@ -59,6 +60,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
     (p) => p.item.contentId === v.contentId && p.episode === episode,
   )
   const resume = useRef(saved?.time || 0)
+  const [activeCodec, setActiveCodec] = useState<'hevc' | 'h264'>('h264')
   function setAudio(index: number) {
     choose(index)
     if (hls.current) hls.current.audioTrack = index
@@ -78,14 +80,22 @@ function Player({ v, episode }: { v: Item; episode: number }) {
   useEffect(() => {
     const el = video.current!,
       ac = new AbortController()
+    const t0 = performance.now()
     let last = 0,
-      started = false
+      started = false,
+      firstFrame = false,
+      nextPreloaded = false,
+      fallbackUrl = '',
+      triedFallback = false
     fail('')
     wait(true)
     audios([])
     subs([])
     caption(-1)
     choose(0)
+    setActiveCodec('h264')
+    delete el.dataset.startupMs
+    delete el.dataset.codec
     function tracks() {
       const a: Track[] =
         hls.current?.audioTracks || Array.from(el.audioTracks || [])
@@ -113,6 +123,14 @@ function Player({ v, episode }: { v: Item; episode: number }) {
             : -1,
         )
     }
+    function recordFirstFrame() {
+      if (firstFrame) return
+      firstFrame = true
+      const ms = Math.round(performance.now() - t0)
+      el.dataset.startupMs = String(ms)
+      el.dataset.codec = triedFallback ? 'h264' : activeCodecLabel
+    }
+    let activeCodecLabel: 'hevc' | 'h264' = 'h264'
     function ready() {
       if (started) return
       started = true
@@ -128,7 +146,42 @@ function Player({ v, episode }: { v: Item; episode: number }) {
         wait(false)
       }
     }
+    async function attach(url: string) {
+      const engine = await createEngine(el, ac.signal)
+      if (ac.signal.aborted) return
+      if (!engine) {
+        el.src = url
+        return
+      }
+      const { Hls, instance } = engine
+      hls.current = instance
+      instance.on(Hls.Events.ERROR, (_, data) => {
+        if (!data.fatal) return
+        if (tryFallback()) return
+        failed()
+      })
+      instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, tracks)
+      instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, tracks)
+      instance.loadSource(url)
+      instance.attachMedia(el)
+    }
+    function tryFallback(): boolean {
+      if (!fallbackUrl || triedFallback || ac.signal.aborted) return false
+      triedFallback = true
+      activeCodecLabel = 'h264'
+      setActiveCodec('h264')
+      started = false
+      if (hls.current) {
+        hls.current.destroy()
+        hls.current = null
+        attach(fallbackUrl).catch(failed)
+        return true
+      }
+      el.src = fallbackUrl
+      return true
+    }
     function failed() {
+      if (tryFallback()) return
       report('La señal se interrumpió. Renueva la sesión para continuar.')
     }
     function store() {
@@ -145,39 +198,46 @@ function Player({ v, episode }: { v: Item; episode: number }) {
     }
     function progress() {
       if (Math.abs(el.currentTime - last) > 6) store()
+      if (
+        !nextPreloaded &&
+        series(v) &&
+        episode < episodes(v) &&
+        Number.isFinite(el.duration) &&
+        el.duration > 30 &&
+        (el.duration - el.currentTime <= 90 || el.currentTime / el.duration >= 0.85)
+      ) {
+        nextPreloaded = true
+        preloadMedia('vod', v.contentId, {
+          episode: episode + 1,
+          hevc: canPlayHevc(el),
+        })
+      }
     }
     el.addEventListener('loadedmetadata', ready)
+    el.addEventListener('playing', recordFirstFrame)
+    el.addEventListener('loadeddata', recordFirstFrame)
     el.addEventListener('error', failed)
     el.addEventListener('timeupdate', progress)
     el.addEventListener('pause', store)
     window.addEventListener('pagehide', store)
     async function start() {
       try {
+        const hevcSupported = canPlayHevc(el)
         const session = await playSession(
           v.contentId,
-          { quality, episode, force: attempt > 0 },
+          { quality, episode, force: attempt > 0, hevc: hevcSupported },
           ac.signal,
         )
         if (ac.signal.aborted) return
-        const engine = await createEngine(el, ac.signal)
-        if (ac.signal.aborted) return
-        if (!engine) {
-          // HLS nativo (WebKit/iOS): el HEVC original no se reproduce de forma
-          // fiable en Safari; usa H.264 transcodificado (compatibilidad universal).
-          el.src = base + session.hlsH264
-          return
-        }
-        const url = base + session.hlsH264
-        const { Hls, instance } = engine
-        hls.current = instance
-        instance.on(Hls.Events.ERROR, (_, data) => {
-          if (!data.fatal) return
-          failed()
-        })
-        instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, tracks)
-        instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, tracks)
-        instance.loadSource(url)
-        instance.attachMedia(el)
+        const useHevc = Boolean(hevcSupported && session.hls && session.codec === 'hevc')
+        activeCodecLabel = useHevc ? 'hevc' : 'h264'
+        setActiveCodec(activeCodecLabel)
+        const primaryUrl = base + (useHevc ? session.hls! : session.hlsH264)
+        fallbackUrl =
+          useHevc && session.hlsH264 && session.hls !== session.hlsH264
+            ? base + session.hlsH264
+            : ''
+        await attach(primaryUrl)
       } catch (e) {
         report((e as Error).message)
       }
@@ -189,6 +249,8 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       window.removeEventListener('pagehide', store)
       el.removeEventListener('error', failed)
       el.removeEventListener('loadedmetadata', ready)
+      el.removeEventListener('playing', recordFirstFrame)
+      el.removeEventListener('loadeddata', recordFirstFrame)
       el.removeEventListener('pause', store)
       el.removeEventListener('timeupdate', progress)
       hls.current?.destroy()
@@ -205,6 +267,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           aria-label={title(v)}
           controls
           playsInline
+          preload="auto"
           ref={video}
           poster={series(v) ? undefined : images(v, 'poster')[0]}
         />
@@ -228,7 +291,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           label="Calidad"
           value={quality}
           set={setQuality}
-          options={{ '720': '720p · HD' }}
+          options={{ '720': activeCodec === 'hevc' ? '720p · HEVC directo' : '720p · HD' }}
         />
         <Select
           caption
@@ -299,12 +362,15 @@ export default function Details({
       .catch(() => {})
     return () => ac.abort()
   }, [id])
-  // Preload de hls.js al abrir la ficha (sin resolver sesión: evita saturar
-  // PortalCore con resoluciones por cada ficha visitada).
+  const targetEp = item ? Math.min(episode, episodes(item)) : episode
+  const prev = history.find((x) => x.item.contentId === id)
+  // Precarga inteligente: prepara hls.js y la sesión/segmento 0 al abrir la ficha.
   useEffect(() => {
     if (watching) return
-    import('hls.js').catch(() => {})
-  }, [watching])
+    preloadHlsEngine().catch(() => {})
+    if (!item) return
+    preloadMedia('vod', id, { episode: prev?.episode || targetEp, hevc: canPlayHevc() })
+  }, [watching, id, Boolean(item), prev?.episode, targetEp])
   if (!item)
     return error ? (
       <Empty icon="warning-circle" label={error}>
@@ -316,9 +382,7 @@ export default function Details({
       <Loader />
     )
   const v = item,
-    gallery = !watching && !series(v) && !noGallery && frames(v).length > 0,
-    ep = Math.min(episode, episodes(v)),
-    prev = history.find((x) => x.item.contentId === id)
+    gallery = !watching && !series(v) && !noGallery && frames(v).length > 0
   return (
     <div className="wrap page details">
       <a className="back" href={watching ? detail(v) : back}>
@@ -326,7 +390,7 @@ export default function Details({
         {watching ? 'Ficha del título' : 'Volver'}
       </a>
       <div className={watching || gallery ? 'watchLayout' : undefined}>
-        {watching && <Player v={v} episode={ep} />}
+        {watching && <Player v={v} episode={targetEp} />}
         {gallery && (
           <MovieGallery item={v} onUnavailable={() => setNoGallery(true)} />
         )}
@@ -335,7 +399,7 @@ export default function Details({
           <div>
             <h1>
               {title(v)}
-              {watching && series(v) && ' · Episodio ' + ep}
+              {watching && series(v) && ' · Episodio ' + targetEp}
             </h1>
             <Meta v={v} />
             <div className="buttons">
@@ -346,8 +410,14 @@ export default function Details({
                 </a>
               ) : (
                 series(v) &&
-                ep < episodes(v) && (
-                  <a className="btn primary" href={play(v, ep + 1)}>
+                targetEp < episodes(v) && (
+                  <a
+                    className="btn primary"
+                    href={play(v, targetEp + 1)}
+                    onPointerEnter={() =>
+                      preloadMedia('vod', v.contentId, { episode: targetEp + 1, hevc: canPlayHevc() })
+                    }
+                  >
                     Siguiente episodio
                   </a>
                 )
@@ -380,7 +450,13 @@ export default function Details({
               <a
                 href={play(v, i + 1)}
                 className="btn secondary"
-                aria-current={watching && ep === i + 1 ? 'true' : undefined}
+                aria-current={watching && targetEp === i + 1 ? 'true' : undefined}
+                onPointerEnter={() =>
+                  preloadMedia('vod', v.contentId, { episode: i + 1, hevc: canPlayHevc() })
+                }
+                onFocus={() =>
+                  preloadMedia('vod', v.contentId, { episode: i + 1, hevc: canPlayHevc() })
+                }
                 key={i}
               >
                 <Icon name="play" size={16} /> {i + 1}

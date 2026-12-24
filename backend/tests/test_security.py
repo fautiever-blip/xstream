@@ -75,6 +75,32 @@ class Security(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             self.assertEqual(calls, [(0, "hi"), (1, "lo"), (2, "lo")])
 
+    async def test_raw_hevc_prewarm_and_cache(self):
+        calls = []
+        async def raw_segment(session, index, priority):
+            calls.append((index, priority))
+            return b"hevc-ts"
+        instance = object.__new__(player.Player)
+        instance.raw_segment = raw_segment
+        with patch.object(player.config, "PREWARM_SEGMENTS", 3):
+            instance.prewarm({"segments": [{}, {}, {}]}, transcode=False)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            self.assertEqual(calls, [(0, "hi"), (1, "lo"), (2, "lo")])
+
+    async def test_live_segment_ram_cache_hit(self):
+        playlist = ("#EXTM3U\n#EXTINF:5,\n" + ENTRY + "\n").encode()
+        encoded = rewrite_live_playlist(playlist, SID, SESSION)
+        handle = encoded.decode().splitlines()[-1].split("/")[-1]
+        live_resolver.put_cached_live_segment(ENTRY, b"cached-live-ts")
+        try:
+            response = await main.live_proxy_segment(SID, handle, self.req)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.body, b"cached-live-ts")
+            self.origin.open_stream.assert_not_called()
+        finally:
+            live_resolver._live_seg_cache.clear()
+
     def test_http_exceptions_are_exact_and_scoped(self):
         with patch.dict("os.environ", {"XSTREAM_HTTP_LIVE_HOSTS": "cdn.example", "XSTREAM_HTTP_VOD_HOSTS": ""}):
             url = "http://cdn.example/live/demo.m3u8"

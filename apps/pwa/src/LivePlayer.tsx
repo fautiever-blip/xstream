@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
-import { AccessError, SignalUnavailable } from './api'
+import { AccessError, SignalUnavailable, preloadMedia } from './api'
 import { createEngine } from './hls'
 import { Select } from './Select'
 import { type Station, resolveSignal, stationLink } from './live'
@@ -23,15 +23,19 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
   useEffect(() => {
     const video = media.current!
     const ac = new AbortController()
+    const t0 = performance.now()
     let active = true
     let reconnect = 0
     let healthy = 0
+    let firstFrame = false
+    let altPreloaded = false
     wait(true)
     setAlternate(false)
     fail(null)
     choose('auto')
     setLevels({})
     delayed(false)
+    delete video.dataset.startupMs
     function failed(reason: unknown = 'tiempo de espera') {
       if (!active || ac.signal.aborted) return
       window.clearTimeout(deadline)
@@ -86,8 +90,16 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
       deadline = window.setTimeout(failed, 25000)
     }
     function playing() {
+      if (!firstFrame) {
+        firstFrame = true
+        video.dataset.startupMs = String(Math.round(performance.now() - t0))
+      }
       window.clearTimeout(deadline)
       window.clearTimeout(healthy)
+      if (!altPreloaded && alternate?.channelKey) {
+        altPreloaded = true
+        preloadMedia('live', alternate.channelKey)
+      }
       healthy = window.setTimeout(() => {
         retries.current = 0
       }, 60000)
@@ -167,7 +179,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
   return (
     <div className="player">
       <div className="video">
-        <video ref={media} aria-label={station.name} controls playsInline />
+        <video ref={media} aria-label={station.name} controls playsInline preload="auto" />
         {busy && (
           <Loader
             label={retries.current ? 'Reconectando con el directo' : 'Conectando con el canal'}

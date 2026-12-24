@@ -6,13 +6,20 @@ export const playableStation = (station: Station) => Boolean(station.channelKey 
 
 export async function resolveSignal(station: Station, signal: AbortSignal) {
   if (!station.channelKey) return station.url
-  const result = await api<{ live: boolean; hlsH264: string }>(
+  const result = await api<{ live: boolean; hls?: string; hlsH264: string }>(
     'v1/tv/playback/live/' + encodeURIComponent(station.channelKey),
     signal,
     { post: true, json: {} },
   )
-  if (!result.live || !/^\/hls_h264\/[A-Za-z0-9_-]{43}\.m3u8$/.test(result.hlsH264)) return
-  return new URL(result.hlsH264, location.origin).href
+  const path = result.hls || result.hlsH264
+  if (
+    !result.live ||
+    !/^\/(?:hls_h264\/[A-Za-z0-9_-]{43}\.m3u8|api\/v1\/media\/[A-Za-z0-9_-]{43}\/master\.m3u8)$/.test(
+      path,
+    )
+  )
+    return
+  return new URL(path, location.origin).href
 }
 
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)

@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import library, tv_media
 from .accounts import account_context, hash_password, limit, no_store
+from .protected_media import schedule_preload
 
 router = APIRouter(prefix="/api/v1/tv")
 WHITE, MUTED, PINK, RED = "FAFAFC", "B6B6C1", "FF365D", "D60836"
@@ -82,6 +83,7 @@ class Track(BaseModel):
 class View(BaseModel):
     tuned: str = Field(default="", pattern=r"^[a-f0-9]{0,64}$", exclude=True)
     client: int = Field(default=4, exclude=True)
+    hevc: bool = Field(default=False, exclude=True)
     access: str = Field(default="", max_length=64, exclude=True)
     audio: list[Track] = Field(default_factory=list, max_length=128, exclude=True)
     subtitles: list[Track] = Field(default_factory=list, max_length=128, exclude=True)
@@ -785,7 +787,8 @@ class Screen:
             self.focus = "resume"
         elif p == "0412":
             self.modal("Resolución")
-            self.label(483, 450, 930, 84, "Perfil disponible del servidor   ·   H.264")
+            perfil = "HEVC directo · H.264" if self.s.hevc else "H.264"
+            self.label(483, 450, 930, 84, f"Perfil disponible del servidor   ·   {perfil}")
             self.button("hd", 483, 579, 465, 90, "720p HD", BACK, selected=True)
         elif p == "0411":
             self.message("Audio y subtítulos", "Inicia el vídeo y abre Idioma para ver las pistas de este título.",
@@ -1210,4 +1213,18 @@ async def tv_view(state: View, request: Request):
     def render():
         return Screen(app, state, user, live).draw()
 
-    return no_store(await run_in_threadpool(render))
+    payload = await run_in_threadpool(render)
+    if user and state.page in ("0401", "0502") and state.item:
+        with app.store.db() as db:
+            hidden = db.execute("SELECT 1 FROM catalog_overrides WHERE content_id=? AND hidden=1", (state.item,)).fetchone()
+        if not hidden and (app.catalog is None or app.catalog.get_item(state.item) is not None):
+            schedule_preload(app, kind="vod", key=state.item, episode=state.episode, hevc=state.hevc)
+    elif user and state.page == "0201":
+        preview = payload.get("preview")
+        if isinstance(preview, dict) and preview.get("stream") == "live" and preview.get("item"):
+            entry = (live.get("items") or [None])[0]
+            by_key = {c.get("channelKey"): c for c in live.get("items", []) if isinstance(c, dict)}
+            ch = by_key.get(preview["item"]) or entry
+            if isinstance(ch, dict) and ch.get("channelCode") and not ch.get("restricted"):
+                schedule_preload(app, kind="live", key=ch["channelCode"], hevc=state.hevc)
+    return no_store(payload)

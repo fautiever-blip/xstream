@@ -1,6 +1,7 @@
 """TV guide and playback. The resolver stays on loopback, behind device grants."""
 import secrets
 import time
+from typing import Literal
 from urllib.parse import quote
 
 import httpx
@@ -8,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .accounts import account_context, limit, no_store
-from .protected_media import issue_grant
+from .protected_media import issue_grant, schedule_preload
 from .store import digest
 
 router = APIRouter(prefix="/api/v1/tv")
@@ -109,6 +110,15 @@ async def set_favorite(data: Favorite, request: Request):
 
 class Access(BaseModel):
     access: str = Field(default="", max_length=64)
+    hevc: bool = False
+
+
+class TvPreload(BaseModel):
+    kind: Literal["vod", "live", "adult"] = "vod"
+    item: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    episode: int = Field(default=1, ge=1, le=10000)
+    access: str = Field(default="", max_length=64)
+    hevc: bool = False
 
 
 @router.post("/lock")
@@ -143,7 +153,7 @@ async def start(kind: str, key: str, data: Access, request: Request):
         path = "/api/live/play/" + quote(item["channelCode"], safe="")
     elif kind == "adult":
         private = True
-        path = "/api/play/" + quote(key, safe="") + "?quality=720&episode=1"
+        path = "/api/play/" + quote(key, safe="") + f"?quality=720&episode=1&hevc={int(data.hevc)}"
     else:
         raise HTTPException(404, "Contenido no disponible")
     if private and not check_private(app.store, user, data.access):
@@ -162,4 +172,38 @@ async def start(kind: str, key: str, data: Access, request: Request):
                           ON CONFLICT(user_id,channel) DO UPDATE SET watched=excluded.watched""",
                        (user["user_id"], key, time.time_ns()))
     return no_store(issue_grant(request, result, user, web_session, live=live,
-                                private=digest(data.access) if private else None))
+                                private=digest(data.access) if private else None, hevc=data.hevc))
+
+
+@router.post("/preload", status_code=202)
+async def tv_preload(data: TvPreload, request: Request):
+    app = request.app.state
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    user = app.store.device(token) if scheme.lower() == "bearer" else None
+    if not user:
+        raise HTTPException(401, "Vincula el televisor con un plan activo")
+    limit(request, "preload", 120)
+    if data.kind == "live":
+        item = (await channels(app)).get(data.item)
+        if not item:
+            raise HTTPException(404, "Canal no disponible")
+        if item["restricted"] and not check_private(app.store, user, data.access):
+            raise HTTPException(403, "Vuelve a introducir el PIN")
+        schedule_preload(app, kind="live", key=item["channelCode"], hevc=data.hevc)
+    elif data.kind == "adult":
+        if not check_private(app.store, user, data.access):
+            raise HTTPException(403, "Vuelve a introducir el PIN")
+        with app.store.db() as db:
+            hidden = db.execute("SELECT 1 FROM catalog_overrides WHERE content_id=? AND hidden=1", (data.item,)).fetchone()
+        if hidden or not app.catalog or not app.catalog.private_title(data.item):
+            raise HTTPException(404, "Título no disponible")
+        schedule_preload(app, kind="adult", key=data.item, episode=1, hevc=data.hevc)
+    else:
+        with app.store.db() as db:
+            hidden = db.execute("SELECT 1 FROM catalog_overrides WHERE content_id=? AND hidden=1", (data.item,)).fetchone()
+        if hidden:
+            raise HTTPException(404, "Título no disponible")
+        if app.catalog is not None and app.catalog.get_item(data.item) is None:
+            raise HTTPException(404, "Título no disponible")
+        schedule_preload(app, kind="vod", key=data.item, episode=data.episode, hevc=data.hevc)
+    return no_store({"queued": True}, 202)

@@ -34,7 +34,11 @@ from . import config  # noqa: E402
 from .catalog import Catalog, get_catalog  # noqa: E402
 from .live import LiveStore, get_live  # noqa: E402
 from .live_resolver import (  # noqa: E402
+    get_cached_live_segment,
+    get_inflight_live_segment,
     live_session_public,
+    prefetch_live_segments,
+    put_cached_live_segment,
     refresh_live_session,
     resolve_and_store_live,
     rewrite_live_playlist,
@@ -478,6 +482,7 @@ async def live_play(request: Request, channel_code: str, force: int = 0):
             channel_code,
             title=(ch.get("name") or "").strip(),
             force=bool(force),
+            media=get_media(),
         )
     except Exception as e:  # noqa: BLE001
         metrics.incr("resolve.errors")
@@ -505,7 +510,9 @@ async def live_proxy_playlist(session_id: str, request: Request):
     first = take_playlist(s)
     if first:
         metrics.incr("live.initial_reused")
-        return Response(rewrite_live_playlist(first, session_id, s),
+        rewritten = rewrite_live_playlist(first, session_id, s)
+        prefetch_live_segments(first, session_id, s, get_media())
+        return Response(rewritten,
                         media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-store"})
     headers = signed_headers(s)
     resp = await get_media().open_stream(s["mediaUrl"], headers)
@@ -521,8 +528,9 @@ async def live_proxy_playlist(session_id: str, request: Request):
         await resp.release()
         return Response(status_code=502)
     async with resp:
-        body = await read_bounded(resp, 256 * 1024)
-    body = rewrite_live_playlist(body, session_id, s)
+        raw_body = await read_bounded(resp, 256 * 1024)
+    body = rewrite_live_playlist(raw_body, session_id, s)
+    prefetch_live_segments(raw_body, session_id, s, get_media())
     return Response(
         content=body,
         media_type="application/vnd.apple.mpegurl",
@@ -542,26 +550,51 @@ async def live_proxy_segment(session_id: str, seg_path: str, request: Request):
     seg_url = resolve_segment(s, session_id, seg_path)
     if not seg_url:
         return Response(status_code=404)
+    range_hdr = request.headers.get("range")
+    if not range_hdr:
+        cached = get_cached_live_segment(seg_url)
+        if cached is not None:
+            metrics.incr("live.segment.hits")
+            data, ct = cached
+            return Response(
+                content=data,
+                status_code=200,
+                media_type=ct,
+                headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=300"},
+            )
+        inflight = get_inflight_live_segment(seg_url)
+        if inflight is not None:
+            awaited = await inflight
+            if awaited is not None:
+                metrics.incr("live.segment.hits")
+                data, ct = awaited
+                return Response(
+                    content=data,
+                    status_code=200,
+                    media_type=ct,
+                    headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=300"},
+                )
     headers = signed_headers(s)
-    resp = await get_media().open_stream(seg_url, headers, request.headers.get("range"))
+    resp = await get_media().open_stream(seg_url, headers, range_hdr)
     if resp.status in (401, 403, 409):
         await resp.release()
         s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
         if not resolve_segment(s2, session_id, seg_path):
             return Response(status_code=502)
-        resp = await get_media().open_stream(seg_url, signed_headers(s2), request.headers.get("range"))
+        resp = await get_media().open_stream(seg_url, signed_headers(s2), range_hdr)
     if resp.status not in (200, 206):
         await resp.release()
         return Response(status_code=502)
+    ct = resp.headers.get("Content-Type", "video/MP2T")
     out = {
-        "Content-Type": resp.headers.get("Content-Type", "video/MP2T"),
+        "Content-Type": ct,
         "Accept-Ranges": "bytes",
         "Cache-Control": "public, max-age=300",
     }
     cl = resp.headers.get("Content-Length")
     if cl:
         out["Content-Length"] = cl
-    return StreamingResponse(_stream(resp), status_code=200, headers=out)
+    return StreamingResponse(_stream(resp, None if range_hdr else seg_url, ct), status_code=200, headers=out)
 
 
 # --------------------------------------------------------------------------- #
@@ -574,6 +607,7 @@ async def play(
     quality: str = "720",
     force: int = 0,
     episode: int = 1,
+    hevc: int = 0,
 ):
     try:
         sess, reused = await get_resolver().resolve_and_store(
@@ -599,9 +633,8 @@ async def play(
     else:
         d["item"] = {"contentId": content_id, "name": sess.get("title")}
 
-    # prewarm en background (solo en resolución nueva)
-    if not reused:
-        get_player().prewarm(sess)
+    # Prewarm en background: HEVC directo (solo descarga) o H.264 según cliente.
+    get_player().prewarm(sess, transcode=not bool(hevc))
     return json_response(request, d, cache_control="no-store")
 
 
@@ -659,27 +692,19 @@ async def seg(session_id: str, index: int, request: Request):
     s = get_store().get(session_id)
     if not s:
         return Response(status_code=404)
-    segs = s.get("segments", [])
-    if index < 0 or index >= len(segs):
+    try:
+        data = await get_player().raw_segment(s, index, priority="hi")
+    except ValueError:
         return Response(status_code=404)
-    sg = segs[index]
-    media = get_media()
-    rng = f"bytes={sg['offset']}-{sg['offset'] + sg['size'] - 1}"
-    resp = await media.open_stream(s["mediaUrl"], s.get("headers"), rng)
-    if resp.status not in (200, 206):
-        await resp.release()
+    except Exception as e:  # noqa: BLE001
+        print(f"[seg] {session_id}/{index}: {e}", flush=True)
         return Response(status_code=502)
-    headers = {
-        "Content-Type": resp.headers.get("Content-Type", "video/MP2T"),
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=3600",
-    }
-    cl = resp.headers.get("Content-Length")
-    if cl:
-        headers["Content-Length"] = cl
-    # El cliente pide el segmento completo (sin Range), así que respondemos 200
-    # (no 206), para que Cloudflare lo pueda cachear en el edge.
-    return StreamingResponse(_stream(resp), status_code=200, headers=headers)
+    get_player().prefetch(s, index, transcode=False)
+    return Response(
+        content=data,
+        media_type="video/MP2T",
+        headers={"Cache-Control": "public, max-age=3600", "Accept-Ranges": "bytes"},
+    )
 
 
 @app.get("/api/stream/{session_id}.ts")
@@ -707,11 +732,19 @@ async def stream(session_id: str, request: Request):
     return StreamingResponse(_stream(resp), status_code=resp.status, headers=headers)
 
 
-async def _stream(resp):
+async def _stream(resp, cache_url: str | None = None, content_type: str = "video/MP2T"):
+    buf = bytearray() if cache_url else None
     try:
         async for chunk in resp.content.iter_chunked(65536):
+            if buf is not None:
+                if len(buf) + len(chunk) <= 16 * 1024 * 1024:
+                    buf.extend(chunk)
+                else:
+                    buf = None
             yield chunk
     finally:
+        if buf:
+            put_cached_live_segment(cache_url, bytes(buf), content_type)
         resp.release()
 
 

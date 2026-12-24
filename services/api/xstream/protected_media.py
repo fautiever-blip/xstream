@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS playback_grants(
  web_session_hash TEXT REFERENCES account_sessions(token_hash) ON DELETE CASCADE,
  device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
  expires INTEGER NOT NULL,
+ codec TEXT NOT NULL DEFAULT 'h264',
  CHECK ((web_session_hash IS NOT NULL) <> (device_id IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS tv_playback(
@@ -41,6 +42,9 @@ HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer
 def setup_media(store):
     with store.db() as conn:
         conn.executescript(SCHEMA)
+        cols = {c[1] for c in conn.execute("PRAGMA table_info(playback_grants)")}
+        if "codec" not in cols:
+            conn.execute("ALTER TABLE playback_grants ADD COLUMN codec TEXT NOT NULL DEFAULT 'h264'")
 
 
 def start_preparation(app, ref, live):
@@ -73,7 +77,7 @@ def start_preparation(app, ref, live):
     task.add_done_callback(finished)
 
 
-def issue_grant(request, result, account, web_session, *, live=False, private=None):
+def issue_grant(request, result, account, web_session, *, live=False, private=None, hevc=False):
     ref = result.get("sessionId") if isinstance(result, dict) else None
     prefix, field = ("live_proxy", "hls") if live else ("hls_h264", "hlsH264")
     allowed = LIVE_ID if live else SESSION_ID
@@ -81,20 +85,32 @@ def issue_grant(request, result, account, web_session, *, live=False, private=No
         raise HTTPException(502, "El proveedor no devolvió una lista H.264 válida")
     code = secrets.token_urlsafe(32)
     now = int(time.time())
+    is_hevc = (not live) and bool(hevc) and isinstance(result, dict) and (
+        str(result.get("encodeFormat") or "").lower() in ("h265", "hevc")
+    )
+    hevc_code = secrets.token_urlsafe(32) if is_hevc else None
     with request.app.state.store.db() as conn:
         conn.execute("DELETE FROM playback_grants WHERE expires < ?", (now,))
         conn.execute(
-            "INSERT INTO playback_grants VALUES(?,?,?,?,?)",
-            (digest(code), ref, web_session, None if web_session else account["id"], now + 4 * 3600),
+            "INSERT INTO playback_grants(token_hash,legacy_id,web_session_hash,device_id,expires,codec) VALUES(?,?,?,?,?,?)",
+            (digest(code), ref, web_session, None if web_session else account["id"], now + 4 * 3600, "h264"),
         )
         if live or private:
             conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(code), live, private))
-    if live or not web_session:
-        start_preparation(request.app.state, ref, live)
+        if hevc_code:
+            conn.execute(
+                "INSERT INTO playback_grants(token_hash,legacy_id,web_session_hash,device_id,expires,codec) VALUES(?,?,?,?,?,?)",
+                (digest(hevc_code), ref, web_session, None if web_session else account["id"], now + 4 * 3600, "hevc"),
+            )
+            if private:
+                conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(hevc_code), False, private))
+    start_preparation(request.app.state, ref, live)
     if live:
-        return {"hlsH264": f"/hls_h264/{code}.m3u8", "live": True}
+        return {"hlsH264": f"/hls_h264/{code}.m3u8", "hls": f"/hls_h264/{code}.m3u8", "live": True, "codec": "h264"}
     # Keep the old field name and prefix for Roku installations that already validate them.
-    public = {"hlsH264": f"/hls_h264/{code}.m3u8", "quality": "720p"}
+    public = {"hlsH264": f"/hls_h264/{code}.m3u8", "quality": "720p", "codec": "hevc" if hevc_code else "h264"}
+    if hevc_code:
+        public["hls"] = f"/api/v1/media/{hevc_code}/master.m3u8"
     # Exponer los idiomas de audio que reporta el proveedor (p.ej. "spa,spa,eng").
     if isinstance(result, dict):
         if result.get("audioInfo"):
@@ -104,6 +120,50 @@ def issue_grant(request, result, account, web_session, *, live=False, private=No
         if result.get("encodeFormat"):
             public["encodeFormat"] = result["encodeFormat"]
     return public
+
+
+def schedule_preload(app, *, kind: str, key: str, episode: int = 1, hevc: bool = False):
+    """Precarga idempotente y acotada (sin crear grants en SQLite)."""
+    preloading = getattr(app, "preloading", None)
+    sem = getattr(app, "preload_sem", None)
+    if preloading is None or sem is None:
+        return
+    cache_key = (kind, key, int(episode) if kind != "live" else 1, bool(hevc))
+    now = time.monotonic()
+    prev = preloading.get(cache_key)
+    if prev:
+        ts, task = prev
+        if not task.done() or (now - ts < 30.0):
+            return
+
+    async def run():
+        async with sem:
+            try:
+                if kind == "live":
+                    path = "/api/live/play/" + quote(key, safe="")
+                    res = await app.upstream.post(path, timeout=15)
+                else:
+                    path = "/api/play/" + quote(key, safe="")
+                    res = await app.upstream.post(
+                        path,
+                        params={"quality": "720", "episode": int(episode), "force": 0, "hevc": int(bool(hevc))},
+                        timeout=25,
+                    )
+                if res.status_code != 200:
+                    return
+                payload = res.json()
+                ref = payload.get("sessionId") if isinstance(payload, dict) else None
+                if isinstance(ref, str) and ref:
+                    start_preparation(app, ref, kind == "live")
+            except (httpx.HTTPError, ValueError):
+                return
+
+    task = asyncio.create_task(run())
+    preloading[cache_key] = (now, task)
+    if len(preloading) > 128:
+        oldest = next(iter(preloading))
+        if oldest != cache_key:
+            preloading.pop(oldest, None)
 
 
 def checked_grant(request: Request, token: str):
@@ -139,19 +199,18 @@ def checked_grant(request: Request, token: str):
         with request.app.state.store.db() as conn:
             conn.execute("UPDATE tv_private SET expires=? WHERE token_hash=? AND expires<? AND expires>?",
                          (now + 900, row["private_hash"], now + 300, now))
-    return row["legacy_id"], bool(row["live"])
+    return row["legacy_id"], bool(row["live"]), (row["codec"] or "h264")
 
 
-@router.get("/hls_h264/{grant}.m3u8")
-async def master(grant: str, request: Request):
-    ref, live = checked_grant(request, grant)
+async def _serve_master(grant: str, request: Request):
+    ref, live, codec = checked_grant(request, grant)
     if live and request.app.state.direct_live:
         return await live_playlist(request, grant, ref)
     if live:
         return Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\n"
                         f"/api/v1/media/{grant}/index.m3u8\n",
                         media_type="application/vnd.apple.mpegurl", headers=HEADERS)
-    if request.headers.get("authorization"):
+    if request.headers.get("authorization") or codec == "hevc":
         try:
             pending = request.app.state.preparing.get((False, ref))
             languages = await asyncio.shield(pending) if pending else None
@@ -160,31 +219,44 @@ async def master(grant: str, request: Request):
         except httpx.HTTPError:
             languages = []
         if languages:
-            body = audio_tracks.master(f"/api/v1/media/{grant}/track", languages)
+            body = audio_tracks.master(f"/api/v1/media/{grant}/track", languages, codec=codec)
             return Response(body, media_type="application/vnd.apple.mpegurl", headers=HEADERS)
+    video_codec = "hvc1.1.6.L93.B0" if codec == "hevc" else "avc1.4d401f"
     body = ("#EXTM3U\n#EXT-X-VERSION:3\n"
-            '#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS="avc1.4d401f,mp4a.40.2"\n'
+            f'#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS="{video_codec},mp4a.40.2"\n'
             f"/api/v1/media/{grant}/index.m3u8\n")
     return Response(body, media_type="application/vnd.apple.mpegurl", headers=HEADERS)
 
 
+@router.get("/hls_h264/{grant}.m3u8")
+async def master(grant: str, request: Request):
+    return await _serve_master(grant, request)
+
+
+@router.get("/api/v1/media/{grant}/master.m3u8")
+async def master_media(grant: str, request: Request):
+    return await _serve_master(grant, request)
+
+
 @router.get("/api/v1/media/{grant}/index.m3u8")
 async def playlist(grant: str, request: Request):
-    legacy_id, live = checked_grant(request, grant)
+    legacy_id, live, codec = checked_grant(request, grant)
     if live:
         return await live_playlist(request, grant, legacy_id)
-    return await vod_playlist(request, grant, legacy_id)
+    return await vod_playlist(request, grant, legacy_id, codec=codec)
 
 
-async def vod_playlist(request, grant, legacy_id, track=""):
+async def vod_playlist(request, grant, legacy_id, track="", codec="h264"):
+    src_prefix = "hls" if codec == "hevc" else "hls_h264"
+    seg_prefix = "seg" if codec == "hevc" else "seg_h264"
     try:
-        response = await request.app.state.upstream.get(f"/hls_h264/{legacy_id}.m3u8")
+        response = await request.app.state.upstream.get(f"/{src_prefix}/{legacy_id}.m3u8")
     except httpx.RequestError as exc:
         raise HTTPException(503, "No se pudo obtener la lista de vídeo") from exc
     if response.status_code != 200 or not response.text.startswith("#EXTM3U"):
         raise HTTPException(503, "La lista de vídeo no está disponible")
     lines = []
-    expected = re.compile(rf"/seg_h264/{re.escape(legacy_id)}/([0-9]+)\.ts")
+    expected = re.compile(rf"/{seg_prefix}/{re.escape(legacy_id)}/([0-9]+)\.ts")
     for line in response.text.splitlines():
         if line.startswith("#"):
             # The original VOD endpoint has no external keys, audio groups or URI attributes.
@@ -202,37 +274,39 @@ async def vod_playlist(request, grant, legacy_id, track=""):
 
 @router.get("/api/v1/media/{grant}/{number}.ts")
 async def segment(grant: str, number: int, request: Request):
-    legacy_id, live = checked_grant(request, grant)
+    legacy_id, live, codec = checked_grant(request, grant)
     if live or number < 0 or number > 200000:
         raise HTTPException(404, "Segmento no encontrado")
-    return await stream_segment(request, f"/seg_h264/{legacy_id}/{number}.ts")
+    seg_prefix = "seg" if codec == "hevc" else "seg_h264"
+    return await stream_segment(request, f"/{seg_prefix}/{legacy_id}/{number}.ts")
 
 
 async def track_context(request, grant, track):
-    ref, live = checked_grant(request, grant)
+    ref, live, codec = checked_grant(request, grant)
     if live:
         raise HTTPException(404, "Pista no disponible")
     try:
         languages = await audio_tracks.detect(request.app.state, ref)
     except httpx.HTTPError as exc:
         raise HTTPException(503, "Pistas temporalmente no disponibles") from exc
-    return ref, audio_tracks.select(track, languages)
+    return ref, audio_tracks.select(track, languages), codec
 
 
 @router.get("/api/v1/media/{grant}/track/{track}/index.m3u8")
 async def track_playlist(request: Request, grant: str, track: str):
-    ref, _ = await track_context(request, grant, track)
-    return await vod_playlist(request, grant, ref, track)
+    ref, _, codec = await track_context(request, grant, track)
+    return await vod_playlist(request, grant, ref, track, codec=codec)
 
 
 @router.get("/api/v1/media/{grant}/track/{track}/{number}.ts")
 async def track_segment(request: Request, grant: str, track: str, number: int):
-    ref, mapping = await track_context(request, grant, track)
+    ref, mapping, codec = await track_context(request, grant, track)
     if not 0 <= number <= 200000:
         raise HTTPException(404, "Segmento no encontrado")
     app = request.app.state
+    seg_prefix = "seg" if codec == "hevc" else "seg_h264"
     try:
-        raw = await app.upstream.get(f"/seg_h264/{ref}/{number}.ts")
+        raw = await app.upstream.get(f"/{seg_prefix}/{ref}/{number}.ts")
         raw.raise_for_status()
     except httpx.HTTPError as exc:
         raise HTTPException(503, "Segmento temporalmente no disponible") from exc
@@ -317,7 +391,7 @@ async def live_playlist(request, grant, ref):
 
 @router.get("/api/v1/media/{grant}/live/{part}.ts")
 async def live_segment(request: Request, grant: str, part: str):
-    ref, live = checked_grant(request, grant)
+    ref, live, _ = checked_grant(request, grant)
     found = request.app.state.live_segments.get(part)
     if not live or not found or found[0] != ref:
         raise HTTPException(404, "Segmento no disponible")

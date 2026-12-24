@@ -1,10 +1,10 @@
-# Xstream 0.6 para Roku
+# Xstream 0.7 para Roku
 
 La aplicación usa SceneGraph y BrightScript. La escena dibuja los controles a 1920 × 1080. Roku escala ese plano a HD. Las fuentes y los iconos se empaquetan con la aplicación. La configuración de servidor es `https://ogcorps.com`.
 
 ## Compilar
 
-En la raíz del repositorio ejecuta `npm ci`. Desde `apps/roku`, ejecuta `npx --no-install bsc`. El archivo de salida queda un nivel por encima de la raíz del repositorio, con el nombre `Xstream-Roku-0.6.zip`. Verifica que contiene `manifest`, `fonts`, `images`, `source` y `components`. Usa el [instalador de desarrollo de Roku](https://developer.roku.com/dev/docs/developer-setup) para cargarlo.
+En la raíz del repositorio ejecuta `npm ci`. Desde `apps/roku`, ejecuta `npx --no-install bsc`. El archivo de salida queda un nivel por encima de la raíz del repositorio, con el nombre `Xstream-Roku-0.7.zip`. Verifica que contiene `manifest`, `fonts`, `images`, `source` y `components`. Usa el [instalador de desarrollo de Roku](https://developer.roku.com/dev/docs/developer-setup) para cargarlo.
 
 ## Utilizar el mando
 
@@ -15,6 +15,6 @@ En la raíz del repositorio ejecuta `npm ci`. Desde `apps/roku`, ejecuta `npx --
 - Los capítulos proceden del recuento del catálogo y se agrupan de nueve en nueve. Las fichas sin correspondencia de temporada conservan la numeración del proveedor.
 - Cerrar sesión revoca la clave del televisor. Desde la PWA se puede desconectar cualquier televisor de la misma cuenta.
 
-El servidor entrega vídeo H.264 de 720p. Las preferencias de idioma dependen de las pistas presentes. La guía reproduce las señales disponibles del origen. Consulta [directos, PIN y pistas](../../docs/TV-05.md). No hay compras ni canje de cupones.
+El servidor entrega HEVC directo cuando el dispositivo Roku declara soporte mediante `roDeviceInfo.CanDecodeVideo` y cambia automáticamente a H.264 720p cuando hace falta. La aplicación precarga el título enfocado (`/api/v1/tv/preload`) y el siguiente episodio antes de pulsar OK/Play, e informa `startup_ms` en `first_frame`. Las preferencias de idioma dependen de las pistas presentes. La guía reproduce las señales disponibles del origen. Consulta [directos, PIN y pistas](../../docs/TV-05.md). No hay compras ni canje de cupones.
 
 Consulta la [guía del mando, canales y suscripciones de TV 0.6](../../docs/TV-06.md).

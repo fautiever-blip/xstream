@@ -83,7 +83,10 @@ export type VodList = {
 }
 export type VodDetail = { item: Item }
 export type PlayResult = {
+  hls?: string
   hlsH264: string
+  codec?: string
+  encodeFormat?: string
   quality: string
   audioLangs?: string[]
 }
@@ -175,7 +178,7 @@ export type VodParams = {
   genre?: string
   actor?: string
 }
-export type PlayParams = { quality?: string; episode?: number; force?: boolean }
+export type PlayParams = { quality?: string; episode?: number; force?: boolean; hevc?: boolean }
 
 export type Genre = { name: string; count: number }
 export type Actor = { name: string; count: number }
@@ -245,9 +248,48 @@ export function playSession(
         quality: '720',
         episode: params.episode || 1,
         retry: !!params.force,
+        hevc: !!params.hevc,
       },
     },
   )
+}
+
+const preloaded = new Map<string, number>()
+let detailsWarmPromise: Promise<unknown> | null = null
+
+export function preloadDetailsChunk() {
+  if (!detailsWarmPromise) {
+    detailsWarmPromise = import('./Details').catch(() => {
+      detailsWarmPromise = null
+    })
+  }
+  return detailsWarmPromise
+}
+
+export function preloadMedia(
+  kind: 'vod' | 'live',
+  key: string,
+  opts: { episode?: number; hevc?: boolean } = {},
+) {
+  if (!key) return
+  const ep = kind === 'live' ? 1 : opts.episode || 1
+  const hevc = !!opts.hevc
+  const tag = `${kind}:${key}:${ep}:${hevc ? 1 : 0}`
+  const now = Date.now()
+  const last = preloaded.get(tag)
+  if (last && now - last < 25_000) return
+  preloaded.set(tag, now)
+  if (preloaded.size > 100) {
+    const oldest = preloaded.keys().next().value
+    if (oldest) preloaded.delete(oldest)
+  }
+  fetch(base + '/api/v1/preload', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, key, episode: ep, hevc }),
+    keepalive: true,
+  }).catch(() => {})
 }
 
 export function getLive(limit = 5000, signal: AbortSignal): Promise<LiveList> {

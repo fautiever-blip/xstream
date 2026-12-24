@@ -7,6 +7,8 @@ export {
   getVod,
   getVodDetail,
   playSession,
+  preloadMedia,
+  preloadDetailsChunk,
   getLive,
   getStatus,
   getHealth,
