@@ -59,3 +59,20 @@ Como estimación de orden de magnitud en 720p, 40 películas promediaron 1,160 G
 ## Siguiente prueba recomendada
 
 Medir desde la pulsación del mando hasta el primer fotograma visible, separando sesiones nuevas y ya preparadas, plataforma, calidad y reintentos. En Roku falta enviar la duración con el evento actual y en Android TV falta registrar el primer fotograma. Probar HEVC directo solo cuando el televisor confirme compatibilidad con el formato y las pistas. Conservar H.264 como alternativa y verificar idioma, sincronización, reanudación, PIN y revocación. Para los canales de mayor bitrate conviene comparar una variante inicial más ligera, si el proveedor la ofrece, con la actual. Una meta razonable para evaluar la mejora es el porcentaje de arranques en menos de tres segundos por plataforma.
+
+## Medición tras HEVC directo y precarga inteligente (TV 0.7, rev. e8f80c2)
+
+Con `hevc` directo (`/api/v1/media/{grant}/master.m3u8`), respaldo automático H.264 (`/hls_h264/{grant}.m3u8`), caché en RAM de segmentos raw/en vivo y pistas demuxadas (`v` y `a0..aN`), precarga inteligente (`/api/v1/preload`, `/api/v1/tv/preload`, `0401`/`0502`/`0201`), ajuste fast-start en HLS/ExoPlayer y telemetría `startup_ms` en `first_frame` (Roku `0.7` y Android TV `0.7`), se verificaron las siguientes métricas reales sobre el VPS desplegado (`ogcorps.com`, con cuenta/dispositivo temporales eliminados al cierre):
+
+- **Backend interno (`/api/metrics`):** razón de acierto de caché `hitRatio = 0,92` (`69` aciertos, `6` fallos), `live.segment.hits = 34`, medianas `resolve = 627,4 ms`, `vod.start = 238,6 ms`, `vod.first.download = 53,6 ms`, `live.signal = 177,9 ms`, `live.prefetch = 93,4 ms`.
+- **Flujo Roku 0.7 (cliente dispositivo TLS HTTPS directo al edge del VPS con decodificación real de primer fotograma FFmpeg):**
+  - Canales en vivo (`H.264` 1280×720): `NICKELODEON HD` frío `2,48 s`; `24 HORAS HD` con `tv/preload` `1,83 s`; `3ABN LATINO HD` con `tv/preload` `1,59 s`.
+  - Películas HEVC directas (`hevc`, `CODECS="hvc1.1.6.L93.B0,mp4a.40.2"`): sin precarga `1,81 s`; con vista `0401` `1,58 s`; con `tv/preload` `2,41 s`, `2,80 s` y `2,17 s` (5 de 5 bajo `3 s`).
+- **Android TV 0.7 (`emulator-5554`, `OMX.google.hevc.decoder`, eventos reales `first_frame` en `state.sqlite` sobre `https://ogcorps.com` público):**
+  - Película HEVC directa (`A Love Story`): `startup_ms = 2.816 ms` (`2,82 s`).
+  - Canal en vivo (`live_cyx_DCCFFB2CC9211F50B`): `startup_ms = 2.959 ms` (`2,96 s`).
+  - Nota física: el televisor Roku `192.168.0.20` (`40" Hisense Roku TV`) tiene habilitado el modo desarrollador (`401 Digest Auth` en el instalador web y `403` en ECP), por lo que requiere carga manual de `Xstream-Roku-0.7.zip` con la clave de desarrollador del propietario.
+- **Web y PWA (`https://ogcorps.com` en Chrome con MSE HEVC activo y Service Worker activo):**
+  - Canales en vivo (`#/tv`): `NICKELODEON HD` `2,35 s` (`2.348 ms` `startupMs`), `24 HORAS HD` con precarga al pasar el cursor `1,81 s` (`1.812 ms`). Un canal con origen temporalmente caído (`UNIVERSAL REALITY HD`, `503`) conmutó automáticamente a su alternativa (`3,17 s` del intento alterno).
+  - Películas HEVC directas (`720p · HEVC directo`): con precarga al abrir ficha `Breathing Room` `2,44 s` (`2.443 ms`) y `Baby's Day Out` `1,90 s` en prueba previa al último ajuste (`3,95 s` bajo congestión transatlántica puntual de `1,87 MB`); en ruta pública vía nodo VPN/Cloudflare `YUL` se observaron estrangulamientos externos de `34–582 KB/s` y cierres abruptos de red ajenos al servidor.
+
