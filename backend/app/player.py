@@ -206,9 +206,10 @@ class Player:
         # Reintento ante fallos transitorios del CDN (licencia/rango).
         for attempt in range(2):
             try:
-                data = await self.media.fetch_range(
-                    session["mediaUrl"], session.get("headers"), start, end
-                )
+                with metrics.timed("vod.first.download" if key[2] == 0 else "vod.download"):
+                    data = await self.media.fetch_range(
+                        session["mediaUrl"], session.get("headers"), start, end
+                    )
                 break
             except Exception as e:  # noqa: BLE001
                 last_err = e
@@ -220,17 +221,27 @@ class Player:
         start_sec = sg["start_ms"] / 1000.0
         executor = self._hi if priority == "hi" else self._lo
         loop = asyncio.get_running_loop()
-        out = await loop.run_in_executor(executor, _transcode_segment_bytes, data, start_sec)
+        with metrics.timed("vod.first.encode" if key[2] == 0 else "vod.encode"):
+            out = await loop.run_in_executor(executor, _transcode_segment_bytes, data, start_sec)
         self._ram_put(key, out)
         self._disk.put(self._disk.filename(key), out)
         return out
 
     # -- prewarm / prefetch ---------------------------------------------- #
     def prewarm(self, session: dict) -> None:
-        """Genera en background los segmentos 0..PREWARM_SEGMENTS-1 (prioridad baja)."""
-        n = min(config.PREWARM_SEGMENTS, len(session.get("segments", [])))
-        for i in range(n):
-            asyncio.ensure_future(self._guarded(session, i))
+        """Prioriza la primera imagen antes de ocupar los workers con el resto."""
+        count = min(config.PREWARM_SEGMENTS, len(session.get("segments", [])))
+        if count:
+            asyncio.create_task(self._start(session, count))
+
+    async def _start(self, session: dict, count: int) -> None:
+        try:
+            await self.segment(session, 0, priority="hi")
+        except Exception:
+            # La petición real tiene su propio manejo de errores y puede reintentar.
+            return
+        for i in range(1, count):
+            asyncio.create_task(self._guarded(session, i))
 
     def prefetch(self, session: dict, index: int) -> None:
         """Prefetch de index+1..index+PREFETCH_AHEAD (prioridad baja)."""

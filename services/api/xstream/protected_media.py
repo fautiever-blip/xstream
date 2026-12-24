@@ -43,6 +43,36 @@ def setup_media(store):
         conn.executescript(SCHEMA)
 
 
+def start_preparation(app, ref, live):
+    """Prepare only authorized starts, with bounded concurrency and no cross-user URLs."""
+    tasks = app.preparing
+    key = (live, ref)
+    if key in tasks or len(tasks) >= 12:
+        return
+
+    async def prepare():
+        try:
+            if live:
+                return await live_window(app, ref)
+            return await audio_tracks.detect(app, ref)
+        except (httpx.HTTPError, HTTPException):
+            return None
+
+    def finished(task):
+        if not task.cancelled():
+            task.exception()
+
+        def expire():
+            if tasks.get(key) is task:
+                tasks.pop(key)
+
+        asyncio.get_running_loop().call_later(0.8 if live else 0, expire)
+
+    task = asyncio.create_task(prepare())
+    tasks[key] = task
+    task.add_done_callback(finished)
+
+
 def issue_grant(request, result, account, web_session, *, live=False, private=None):
     ref = result.get("sessionId") if isinstance(result, dict) else None
     prefix, field = ("live_proxy", "hls") if live else ("hls_h264", "hlsH264")
@@ -59,6 +89,8 @@ def issue_grant(request, result, account, web_session, *, live=False, private=No
         )
         if live or private:
             conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(code), live, private))
+    if live or not web_session:
+        start_preparation(request.app.state, ref, live)
     if live:
         return {"hlsH264": f"/hls_h264/{code}.m3u8", "live": True}
     # Keep the old field name and prefix for Roku installations that already validate them.
@@ -113,13 +145,18 @@ def checked_grant(request: Request, token: str):
 @router.get("/hls_h264/{grant}.m3u8")
 async def master(grant: str, request: Request):
     ref, live = checked_grant(request, grant)
+    if live and request.app.state.direct_live:
+        return await live_playlist(request, grant, ref)
     if live:
         return Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\n"
                         f"/api/v1/media/{grant}/index.m3u8\n",
                         media_type="application/vnd.apple.mpegurl", headers=HEADERS)
     if request.headers.get("authorization"):
         try:
-            languages = await audio_tracks.detect(request.app.state, ref)
+            pending = request.app.state.preparing.get((False, ref))
+            languages = await asyncio.shield(pending) if pending else None
+            if languages is None:
+                languages = await audio_tracks.detect(request.app.state, ref)
         except httpx.HTTPError:
             languages = []
         if languages:
@@ -250,7 +287,13 @@ async def live_window(app, ref):
 
 
 async def live_playlist(request, grant, ref):
-    body = await live_window(request.app.state, ref)
+    app = request.app.state
+    pending = app.preparing.get((True, ref))
+    body = await asyncio.shield(pending) if pending else None
+    if not body:
+        body = await live_window(app, ref)
+    elif app.preparing.get((True, ref)) is pending:
+        app.preparing.pop((True, ref))
     # Only expose opaque IDs for paths actually returned by the local resolver.
     segments = request.app.state.live_segments
     lines = []

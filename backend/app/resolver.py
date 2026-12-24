@@ -97,6 +97,14 @@ def anon_call(endpoint: str, fields: dict, timeout: int = 20, _refreshed: bool =
 
 
 def portal_call(endpoint: str, fields: dict, timeout: int = 20):
+    # Fixed metric names only. Never record customer, title or upstream identifiers.
+    phase = {"v4/startPlayLive": "live.signal", "v14/getSlbInfo": "portal.routing",
+             "v4/getItemData": "vod.episodes", "v10/startPlayVOD": "vod.start"}
+    with metrics.timed(phase.get(endpoint, "portal.other")):
+        return _portal_call(endpoint, fields, timeout)
+
+
+def _portal_call(endpoint: str, fields: dict, timeout: int):
     """Resolución: 720p por semillas anónimas; VIP solo como respaldo opcional."""
     anon_err = None
     try:
@@ -357,10 +365,12 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
         try:
             media_url = transport_url(f"{base}/vod/{media_code}_media.{ext}")
             idxg_url = transport_url(f"{base}/vod/{media_code}_idx.idxg")
-            st, head = _http_get(media_url, hdrs, rng="bytes=0-187", timeout=15, max_bytes=256)
+            with metrics.timed("vod.probe"):
+                st, head = _http_get(media_url, hdrs, rng="bytes=0-187", timeout=15, max_bytes=256)
             if not head.startswith(b"\x47"):
                 raise RuntimeError("media.ts sin sincronía MPEG-TS")
-            st2, idx_raw = _http_get(idxg_url, hdrs, timeout=20)
+            with metrics.timed("vod.index"):
+                st2, idx_raw = _http_get(idxg_url, hdrs, timeout=20)
             if len(idx_raw) < 0x62 or idx_raw[4:8] != b"idxg":
                 raise RuntimeError("idxg inválido")
             idx = idxg_mod.parse_idxg(idx_raw)

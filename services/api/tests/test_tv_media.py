@@ -51,6 +51,7 @@ class TVMedia(TestCase):
                                                   "XSTREAM_BOOTSTRAP_PASSWORD": "test-fixture-only"}))
         self.client = self.enterContext(TestClient(create_app(Path(tmp)/"empty", Path(tmp)/"state"), base_url="https://testserver"))
         app = self.client.app.state
+        app.direct_live = False
         app.catalog = TestCatalog()
         app.upstream._transport = httpx.MockTransport(origin)
         self.tv, self.other = [{"Authorization": "Bearer " + app.store.add_device(1, device, device)[1]}
@@ -79,6 +80,22 @@ class TVMedia(TestCase):
         self.assertNotIn("source.example", parts)
         self.assertEqual(get(parts.splitlines()[-1]).content, b"example")
         self.assertEqual(get(playlist.replace("index.m3u8", "0.ts")).status_code, 404)
+
+    def test_live_direct_keeps_segment_auth(self):
+        self.client.app.state.direct_live = True
+        uri = self.post("playback/live/" + digest("☆ TV+"), {}).json()["hlsH264"]
+        response = self.client.get(uri, headers=self.tv)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("#EXTINF", response.text)
+        self.assertNotIn("source.example", response.text)
+        segment = response.text.splitlines()[-1]
+        self.assertEqual(self.client.get(segment, headers=self.tv).content, b"example")
+        for path in (uri, segment):
+            self.assertEqual(self.client.get(path, headers=self.other).status_code, 401)
+        with self.client.app.state.store.db() as db:
+            db.execute("UPDATE subscriptions SET enabled=0")
+        for path in (uri, segment):
+            self.assertEqual(self.client.get(path, headers=self.tv).status_code, 401)
 
     def test_live_guide_v6(self):
         def render(page, **kwargs):
@@ -219,8 +236,8 @@ class TVMedia(TestCase):
         app = self.client.app.state
         app.catalog = None
         app.upstream._transport = httpx.MockTransport(upstream)
-        uri = self.client.post("/api/v1/playback/demo", json={}, headers=self.tv).json()["hlsH264"]
         with patch("xstream.audio_tracks._probe", return_value=["spa", "eng"]):
+            uri = self.client.post("/api/v1/playback/demo", json={}, headers=self.tv).json()["hlsH264"]
             master = self.client.get(uri, headers=self.tv).text
         self.assertIn('LANGUAGE="es"', master)
         self.assertIn('LANGUAGE="en"', master)

@@ -115,6 +115,8 @@ def create_app(db=CATALOG_DB, state_db=None):
     async def lifespan(app):
         app.state.guide_lock = asyncio.Lock()
         app.state.guide_until = 0
+        app.state.direct_live = os.getenv("XSTREAM_DIRECT_LIVE") == "1"
+        app.state.preparing = {}
         app.state.live_segments = OrderedDict()
         app.state.live_windows = OrderedDict()
         app.state.audio_tracks = OrderedDict()
@@ -147,6 +149,10 @@ def create_app(db=CATALOG_DB, state_db=None):
             try:
                 yield
             finally:
+                pending = list(app.state.preparing.values())
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
                 if app.state.catalog:
                     app.state.catalog.close()
 

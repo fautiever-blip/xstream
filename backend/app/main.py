@@ -41,6 +41,7 @@ from .live_resolver import (  # noqa: E402
     valid_live_session,
     resolve_segment,
     signed_headers,
+    take_playlist,
 )
 from .media import MediaClient, MediaPolicyError, read_bounded  # noqa: E402
 from .player import Player  # noqa: E402
@@ -501,6 +502,11 @@ async def live_proxy_playlist(session_id: str, request: Request):
     s = get_store().get(session_id)
     if not valid_live_session(s, session_id):
         return Response(status_code=404)
+    first = take_playlist(s)
+    if first:
+        metrics.incr("live.initial_reused")
+        return Response(rewrite_live_playlist(first, session_id, s),
+                        media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-store"})
     headers = signed_headers(s)
     resp = await get_media().open_stream(s["mediaUrl"], headers)
     if resp.status in (401, 403, 409):

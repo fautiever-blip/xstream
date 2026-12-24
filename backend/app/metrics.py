@@ -6,6 +6,8 @@ se calculan sobre un anillo por métrica (muestras más recientes).
 from __future__ import annotations
 
 import threading
+import time
+from contextlib import contextmanager
 from collections import defaultdict, deque
 
 
@@ -20,6 +22,14 @@ class Metrics:
         self._gauges: dict[str, float] = {}
 
     # -- escritura --------------------------------------------------------- #
+    @contextmanager
+    def timed(self, name: str):
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            self.record_latency(name, (time.monotonic() - start) * 1000)
+
     def record_latency(self, name: str, ms: float) -> None:
         with self._lock:
             self._latency[name].append(float(ms))
@@ -39,11 +49,10 @@ class Metrics:
         self.incr("segment.misses")
 
     # -- lectura ----------------------------------------------------------- #
-    def _percentile(self, name: str, p: float) -> float | None:
-        data = list(self._latency.get(name, []))
+    @staticmethod
+    def _percentile(data: list[float], p: float) -> float | None:
         if not data:
             return None
-        data.sort()
         idx = int(len(data) * p)
         return round(data[min(idx, len(data) - 1)], 1)
 
@@ -51,13 +60,14 @@ class Metrics:
         with self._lock:
             counters = dict(self._counters)
             gauges = dict(self._gauges)
-            names = list(self._latency.keys())
+            samples = {key: list(values) for key, values in self._latency.items()}
         latency: dict[str, dict] = {}
-        for n in names:
+        for n, values in samples.items():
+            values.sort()
             latency[n] = {
-                "p50": self._percentile(n, 0.50),
-                "p95": self._percentile(n, 0.95),
-                "samples": len(self._latency[n]),
+                "p50": self._percentile(values, 0.50),
+                "p95": self._percentile(values, 0.95),
+                "samples": len(values),
             }
         hits = counters.get("segment.hits", 0)
         misses = counters.get("segment.misses", 0)

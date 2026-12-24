@@ -1,10 +1,11 @@
 """Offline regressions. Never contact a provider or process an unsafe payload."""
 
+import asyncio
 import ssl
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from app import main, media
+from app import main, media, player, live_resolver
 from app.live_resolver import rewrite_live_playlist
 from vendor import portal_client
 
@@ -39,6 +40,40 @@ class Security(unittest.IsolatedAsyncioTestCase):
                 },
             )
         )
+
+    async def test_initial_playlist_is_consumed_once_and_not_persisted(self):
+        body = b"#EXTM3U\n#EXTINF:5,\ndemo/demo_1.ts\n"
+        session = dict(SESSION, _startup_playlist=(live_resolver.time.monotonic(), body))
+        with patch.object(live_resolver, "resolve_live", return_value=session):
+            stored, reused = await live_resolver.resolve_and_store_live(self.store, "demo", force=True)
+        self.assertFalse(reused)
+        self.assertNotIn("_startup_playlist", self.store.put.call_args.args[0])
+        self.store.get.return_value = stored
+        reply = await main.live_proxy_playlist(SID, self.req)
+        self.assertIn(b"/live_proxy/live_demo/", reply.body)
+        self.assertNotIn(b"demo_1.ts", reply.body)
+        self.origin.open_stream.assert_not_called()
+        self.assertIsNone(live_resolver.take_playlist(stored))
+        live_resolver._startup[SID] = (stored, live_resolver.time.monotonic() - 2, body)
+        self.assertIsNone(live_resolver.take_playlist(stored))
+
+    async def test_start_prioritizes_first_segment(self):
+        ready = asyncio.Event()
+        calls = []
+        async def segment(session, index, priority):
+            calls.append((index, priority))
+            if index == 0:
+                await ready.wait()
+        instance = object.__new__(player.Player)
+        instance.segment = segment
+        with patch.object(player.config, "PREWARM_SEGMENTS", 3):
+            instance.prewarm({"segments": [{}, {}, {}]})
+            await asyncio.sleep(0)
+            self.assertEqual(calls, [(0, "hi")])
+            ready.set()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            self.assertEqual(calls, [(0, "hi"), (1, "lo"), (2, "lo")])
 
     def test_http_exceptions_are_exact_and_scoped(self):
         with patch.dict("os.environ", {"XSTREAM_HTTP_LIVE_HOSTS": "cdn.example", "XSTREAM_HTTP_VOD_HOSTS": ""}):

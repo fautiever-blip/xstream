@@ -19,6 +19,7 @@ import urllib.parse
 from .media import MediaPolicyError, check_url, probe, transport_url
 
 from . import config
+from .metrics import metrics
 from .resolver import SingleFlight, portal_call, url_expiry
 from vendor import portal_live
 
@@ -84,7 +85,8 @@ def resolve_live(channel_code: str, title: str | None = None) -> dict:
             continue
         for attempt in range(2):
             try:
-                st, body = _http_get(url, headers, timeout=12, max_bytes=4096)
+                with metrics.timed("live.playlist"):
+                    st, body = _http_get(url, headers, timeout=12, max_bytes=256 * 1024)
             except Exception as e:  # noqa: BLE001
                 last = e
                 break
@@ -92,6 +94,7 @@ def resolve_live(channel_code: str, title: str | None = None) -> dict:
                 now = int(time.time())
                 expires = url_expiry(license_) or portal_live.expired_of(auth_base)
                 return {
+                    "_startup_playlist": (time.monotonic(), body),
                     "sessionId": LIVE_SESSION_PREFIX + code,
                     "channelCode": code,
                     "title": title or code,
@@ -119,7 +122,7 @@ def resolve_live(channel_code: str, title: str | None = None) -> dict:
 
 
 def live_session_public(s: dict, reused: bool | None = None) -> dict:
-    d = {k: v for k, v in s.items() if k not in ("headers", "authBase", "license")}
+    d = {k: v for k, v in s.items() if k not in ("headers", "authBase", "license", "_startup_playlist")}
     d.pop("headers", None)
     d.pop("authBase", None)
     d.pop("license", None)
@@ -144,6 +147,15 @@ def signed_headers(s: dict) -> dict:
 # Orquestación (single-flight por canal)
 # --------------------------------------------------------------------------- #
 _sf = SingleFlight()
+# In-memory only. Never persist provider playlists or return raw segment URLs.
+_startup = OrderedDict()
+
+
+def take_playlist(session):
+    entry = _startup.pop(session["sessionId"], None)
+    if entry and entry[0] is session and time.monotonic() - entry[1] < 1.0:
+        return entry[2]
+    return None
 
 
 async def resolve_and_store_live(
@@ -164,7 +176,13 @@ async def resolve_and_store_live(
 
     async def factory():
         sess = await asyncio.to_thread(resolve_live, channel_code, title)
+        initial = sess.pop("_startup_playlist", None)
         store.put(sess)
+        if initial:
+            _startup[session_id] = (sess, *initial)
+            _startup.move_to_end(session_id)
+            if len(_startup) > 32:
+                _startup.popitem(last=False)
         return sess
 
     return await _sf.do(("live", session_id), factory), False
