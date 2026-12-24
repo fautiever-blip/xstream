@@ -7,8 +7,10 @@ notificaciones. Todos los endpoints de lectura/escritura de usuario exigen Beare
 Se registra en main.py (import + include_router). Las tablas las crea store.py.
 """
 
+import json
 import re
 from . import library
+from .packed import build, pack, packed_json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -64,26 +66,25 @@ def me(request: Request, credentials=Depends(_bearer)):
 
 
 @router.get("/home")
-def home(request: Request):
+async def home(request: Request):
     cat = _catalog(request)
-    store = request.app.state.store
-    with store.db() as conn:
-        flags = {r["content_id"]: dict(r) for r in conn.execute("SELECT * FROM catalog_overrides")}
-    hero = [cat.get_item(k) for k, f in flags.items() if f["featured"] and not f["hidden"]]
-    hero = [i for i in hero if i]
-    hidden = frozenset(k for k, v in flags.items() if v["hidden"])
-    page = request.app.state.catalog_page
+    with request.app.state.store.db() as conn:
+        flags = conn.execute("SELECT content_id, featured, hidden FROM catalog_overrides").fetchall()
+    hero = tuple(r["content_id"] for r in flags if r["featured"] and not r["hidden"])
+    hidden = frozenset(r["content_id"] for r in flags if r["hidden"])
+    made = getattr(request.app.state, "home_body", None)
+    if made is None or made[0] != (hero, hidden):
+        made = request.app.state.home_body = (hero, hidden), await build(cat, _home_body, cat, hero, hidden)
+    return packed_json(request, made[1])
 
-    def row(title, typ, sort):
-        items, _ = page("", typ, sort, 20, 0, None, None, hidden)
-        return {"title": title, "items": items}
 
-    rows = [
-        row("Películas", "movie", "recent"),
-        row("Series", "teleplay", "recent"),
-        row("Recientes", "all", "recent"),
-    ]
-    return {"hero": hero, "rows": rows}
+def _home_body(cat, hero, hidden):
+    items = [i for i in map(cat.get_item_raw, hero) if i]
+    rows = []
+    for title, typ in (("Películas", "movie"), ("Series", "teleplay"), ("Recientes", "all")):
+        found, _ = cat.search_raw("", typ, "recent", 20, 0, None, None, hidden)
+        rows.append(b'{"title":%b,"items":[%b]}' % (json.dumps(title, ensure_ascii=False).encode(), b",".join(found)))
+    return pack(b'{"hero":[%b],"rows":[%b]}' % (b",".join(items), b",".join(rows)))
 
 
 @router.get("/favorites")

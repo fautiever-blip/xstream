@@ -1,5 +1,6 @@
 import asyncio
 from collections import OrderedDict
+import json
 import os
 import re
 import secrets
@@ -17,15 +18,19 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field, StringConstraints
 
 from .analytics import realtime
-from .accounts import account_context, hash_password, limit as auth_limit, router as accounts_router, setup_accounts
+from .accounts import (account_context, hash_password, limit as auth_limit, limit_in_memory,
+                       router as accounts_router, setup_accounts)
 from .catalog import Catalog
 from .config import CATALOG_DB
 from .store import Store
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
+from .packed import build, pack, packed_json
 from . import library, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
@@ -129,6 +134,32 @@ class MediaSafeGZipMiddleware(GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
+class PrivateData:
+    """Rechaza escrituras desde otros orígenes y prohíbe guardar en caché lo privado."""
+
+    def __init__(self, app, browser_origins=()):
+        self.app, self.browser_origins = app, browser_origins
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        if scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+            origin = Headers(scope=scope).get("origin")
+            allowed = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
+            if origin and origin != allowed and origin not in self.browser_origins:
+                return await JSONResponse({"detail": "Origen no autorizado"}, status_code=403)(scope, receive, send)
+        path = scope["path"]
+        if not path.startswith(("/api/v1/", "/hls_h264/")) or path.startswith("/api/v1/catalog"):
+            return await self.app(scope, receive, send)
+
+        async def send_private(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "private, no-store"
+            await send(message)
+
+        await self.app(scope, receive, send_private)
+
+
 def create_app(db=CATALOG_DB, state_db=None):
     @asynccontextmanager
     async def lifespan(app):
@@ -160,7 +191,41 @@ def create_app(db=CATALOG_DB, state_db=None):
         def cached_page(q, kind, sort, limit, offset, genre, actor, hidden):
             return app.state.catalog.search(q, kind, sort, limit, offset, genre, actor, hidden)
 
+        @lru_cache(maxsize=512)
+        def catalog_body(q, kind, sort, limit, offset, genre, actor, hidden):
+            rows, total = app.state.catalog.search_raw(q, kind, sort, limit, offset, genre, actor, hidden)
+            return pack(b'{"items":[%b],"total":%d,"limit":%d,"offset":%d,"source":"full"}'
+                        % (b",".join(rows), total, limit, offset))
+
+        @lru_cache(maxsize=1)
+        def facets_body():
+            cat = app.state.catalog
+            return pack(json.dumps({"genres": cat.get_genres(), "actors": cat.get_actors(200)},
+                                   ensure_ascii=False, separators=(",", ":")).encode())
+
+        @lru_cache(maxsize=8)
+        def featured_body(keys):
+            items = map(app.state.catalog.get_item_raw, keys)
+            return pack(b'{"items":[%b]}' % b",".join(item for item in items if item))
+
         app.state.catalog_page = cached_page
+        app.state.catalog_body = catalog_body
+        app.state.featured_body = featured_body
+        app.state.facets_body = facets_body
+
+        async def warm_pages():
+            """Deja hechas las primeras páginas que piden las apps al abrirse y al explorar."""
+            cat = app.state.catalog
+            if cat is None or cat.fast is None:
+                return
+            with app.state.store.db() as conn:
+                hidden = frozenset(r[0] for r in conn.execute("SELECT content_id FROM catalog_overrides WHERE hidden=1"))
+            pages = [("movie", "recent", 18, None), ("teleplay", "recent", 18, None), ("all", "recent", 18, "Animation")]
+            pages += [(kind, sort, 36, None) for kind in ("all", "movie", "teleplay") for sort in ("recent", "score", "name")]
+            pages += [("all", "recent", 120, genre["name"]) for genre in cat.get_genres()]
+            await run_in_threadpool(facets_body)
+            for kind, sort, limit, genre in pages:
+                await run_in_threadpool(catalog_body, "", kind, sort, limit, 0, genre, None, hidden)
         upstream = os.getenv("XSTREAM_LEGACY_ORIGIN", "http://127.0.0.1:8081")
         headers = {}
         if os.getenv("XSTREAM_REQUIRE_ORIGIN_KEY") == "1":
@@ -173,6 +238,9 @@ def create_app(db=CATALOG_DB, state_db=None):
         async with httpx.AsyncClient(base_url=upstream, headers=headers, trust_env=False,
                                      timeout=httpx.Timeout(95, connect=3)) as client:
             app.state.upstream = client
+            warming = asyncio.create_task(warm_pages())
+            app.state.warm_tasks.add(warming)
+            warming.add_done_callback(app.state.warm_tasks.discard)
             try:
                 yield
             finally:
@@ -184,6 +252,7 @@ def create_app(db=CATALOG_DB, state_db=None):
                 await asyncio.gather(*(pending + preloads + warms), return_exceptions=True)
                 if app.state.catalog:
                     app.state.catalog.close()
+                app.state.store.close()
 
     app = FastAPI(title="Xstream", version="1.0.0", lifespan=lifespan)
 
@@ -194,20 +263,9 @@ def create_app(db=CATALOG_DB, state_db=None):
     app.include_router(tv_media.router)
     app.include_router(library.router)
 
-    @app.middleware("http")
-    async def private_data(request, call_next):
-        path = request.url.path
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
-            origin = request.headers.get("origin")
-            allowed = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
-            if origin and origin != allowed and origin not in browser_origins:
-                return JSONResponse({"detail": "Origen no autorizado"}, status_code=403)
-        response = await call_next(request)
-        if path.startswith(("/api/v1/", "/hls_h264/")) and not path.startswith("/api/v1/catalog"):
-            response.headers["Cache-Control"] = "private, no-store"
-        return response
-    app.add_middleware(MediaSafeGZipMiddleware, minimum_size=1024, compresslevel=4)
     browser_origins = [value.strip() for value in os.getenv("XSTREAM_BROWSER_ORIGINS", "").split(",") if value.strip()]
+    app.add_middleware(PrivateData, browser_origins=browser_origins)
+    app.add_middleware(MediaSafeGZipMiddleware, minimum_size=1024, compresslevel=4)
     if browser_origins:
         app.add_middleware(
             CORSMiddleware, allow_origins=browser_origins, allow_methods=["POST"],
@@ -285,9 +343,10 @@ def create_app(db=CATALOG_DB, state_db=None):
         return JSONResponse({"authOrigin": apex if request.url.scheme == "https" else edge},
                             headers={"Cache-Control": "no-store"})
 
+    # Estas rutas leen en microsegundos: ir a otro hilo costaría más que la propia consulta.
     @app.get("/api/v1/catalog")
-    def titles(
-        request: Request, response: Response, q: Annotated[str, Query(max_length=160)] = "",
+    async def titles(
+        request: Request, q: Annotated[str, Query(max_length=160)] = "",
         type: Literal["all", "movie", "teleplay", "series"] = "all",
         sort: Literal["name", "recent", "score"] = "recent",
         genre: Annotated[str | None, Query(max_length=100)] = None,
@@ -295,38 +354,30 @@ def create_app(db=CATALOG_DB, state_db=None):
         limit: Annotated[int, Query(ge=1, le=120)] = 24,
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ):
-        auth_limit(request, "catalog", 300)
+        limit_in_memory(request, "catalog", 300)
         flags = overrides(request)
         hidden = frozenset(k for k, v in flags.items() if v["hidden"])
         kind = "teleplay" if type == "series" else type
-        catalog(request)
-        if q.strip():
-            items, total = request.app.state.catalog.search(q, kind, sort, limit, offset, genre, actor, hidden)
-        else:
-            items, total = request.app.state.catalog_page("", kind, sort, limit, offset, genre, actor, hidden)
-        response.headers["Cache-Control"] = "public, max-age=30"
-        return {"items": items, "total": total, "limit": limit, "offset": offset, "source": "full"}
+        body = await build(catalog(request), request.app.state.catalog_body,
+                           q.strip(), kind, sort, limit, offset, genre, actor, hidden)
+        return packed_json(request, body, {"Cache-Control": "public, max-age=30"})
 
     @app.get("/api/v1/catalog/featured")
-    def featured(request: Request):
-        cat = catalog(request)
-        items = [
-            cat.get_item(key) for key, flag in overrides(request).items()
-            if flag["featured"] and not flag["hidden"]
-        ]
-        return {"items": [item for item in items if item]}
+    async def featured(request: Request):
+        catalog(request)
+        keys = tuple(k for k, flag in overrides(request).items() if flag["featured"] and not flag["hidden"])
+        return packed_json(request, request.app.state.featured_body(keys))
 
     @app.get("/api/v1/catalog/facets")
-    def facets(request: Request):
-        cat = catalog(request)
-        return {"genres": cat.get_genres(), "actors": cat.get_actors(200)}
+    async def facets(request: Request):
+        return packed_json(request, await build(catalog(request), request.app.state.facets_body))
 
     @app.get("/api/v1/catalog/{key}")
-    def detail(key: str, request: Request):
-        item = catalog(request).get_item(content_id(key))
+    async def detail(key: str, request: Request):
+        item = catalog(request).get_item_raw(content_id(key))
         if item is None or overrides(request).get(key, {}).get("hidden"):
             raise HTTPException(404, "Título no disponible")
-        return {"item": item}
+        return Response(b'{"item":%b}' % item, media_type="application/json")
 
     @app.get("/api/live")
     async def public_guide(
@@ -485,9 +536,9 @@ def create_app(db=CATALOG_DB, state_db=None):
         limit: Annotated[int, Query(ge=1, le=120)] = 24,
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ):
-        items, total = catalog(request).search(q, type, sort, limit, offset, genre, actor)
-        return JSONResponse({"items": items, "total": total, "offset": offset, "limit": limit},
-                            headers={"Cache-Control": "no-store"})
+        rows, total = catalog(request).search_raw(q, type, sort, limit, offset, genre, actor)
+        return Response(b'{"items":[%b],"total":%d,"offset":%d,"limit":%d}' % (b",".join(rows), total, offset, limit),
+                        media_type="application/json", headers={"Cache-Control": "no-store"})
 
     @app.put("/api/v1/admin/catalog/{key}", dependencies=operator, status_code=204)
     def edit_catalog(key: str, data: CatalogOverride, request: Request):

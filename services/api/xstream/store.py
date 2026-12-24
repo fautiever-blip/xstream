@@ -2,6 +2,7 @@ import hashlib
 import secrets
 import sqlite3
 import time
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -68,6 +69,7 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._idle = deque()
         with self.db() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
@@ -79,16 +81,41 @@ class Store:
                             WHERE lower(trim(platform))='roku' AND token_expires IS NULL""",
                          (ROKU_TOKEN_SECONDS,))
 
-    @contextmanager
-    def db(self):
-        conn = sqlite3.connect(self.path, timeout=5)
+    def _connect(self):
+        conn = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
+        # En WAL, NORMAL no pierde nada si cae el proceso. Un corte de luz puede deshacer
+        # las últimas escrituras, pero no dañar la base.
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA cache_size=-8000")
+        return conn
+
+    @contextmanager
+    def db(self):
+        """Presta una conexión abierta. Nadie más la usa hasta que vuelve, así que vale para
+        hilos, tareas async y usos anidados."""
+        try:
+            conn = self._idle.pop()
+        except IndexError:
+            conn = self._connect()
+        reusable = False
         try:
             with conn:
                 yield conn
+            reusable = True
+        except Exception as exc:
+            reusable = not isinstance(exc, sqlite3.Error)
+            raise
         finally:
-            conn.close()
+            if reusable and not conn.in_transaction and len(self._idle) < 16:
+                self._idle.append(conn)
+            else:
+                conn.close()
+
+    def close(self):
+        while self._idle:
+            self._idle.pop().close()
 
     def device(self, token):
         with self.db() as conn:

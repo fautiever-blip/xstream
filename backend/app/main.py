@@ -13,6 +13,7 @@ import secrets
 import sys
 import time
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 
 try:
@@ -127,36 +128,46 @@ def json_response(
     cache_control: str | None = None,
     etag: str | None = None,
 ) -> Response:
-    headers: dict[str, str] = {}
-    if etag:
-        inm = request.headers.get("if-none-match", "")
-        if inm and etag in inm:
-            r = Response(status_code=304)
-            r.headers["ETag"] = etag
-            if cache_control:
-                r.headers["Cache-Control"] = cache_control
-            return r
-        headers["ETag"] = etag
-    if cache_control:
-        headers["Cache-Control"] = cache_control
-
+    not_modified = _not_modified(request, etag, cache_control)
+    if not_modified:
+        return not_modified
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(body) > config.COMPRESS_MIN_SIZE:
-        accept = request.headers.get("accept-encoding", "")
-        if "br" in accept and brotli is not None:
-            body = brotli.compress(body, quality=5)
-            headers["Content-Encoding"] = "br"
-            headers["Vary"] = "Accept-Encoding"
-        elif "gzip" in accept:
-            body = gzip.compress(body, 6)
-            headers["Content-Encoding"] = "gzip"
-            headers["Vary"] = "Accept-Encoding"
-    return Response(
-        content=body,
-        status_code=status_code,
-        media_type="application/json",
-        headers=headers,
-    )
+    encoding = _encoding(request) if len(body) > config.COMPRESS_MIN_SIZE else ""
+    return _send_json(_compress(body, encoding), encoding, status_code, cache_control, etag)
+
+
+def _not_modified(request: Request, etag: str | None, cache_control: str | None) -> Response | None:
+    if etag and etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=_cache_headers(cache_control, etag))
+    return None
+
+
+def _cache_headers(cache_control: str | None, etag: str | None) -> dict[str, str]:
+    headers = {"ETag": etag, "Cache-Control": cache_control}
+    return {k: v for k, v in headers.items() if v}
+
+
+def _encoding(request: Request) -> str:
+    accept = request.headers.get("accept-encoding", "")
+    if "br" in accept and brotli is not None:
+        return "br"
+    return "gzip" if "gzip" in accept else ""
+
+
+def _compress(body: bytes, encoding: str) -> bytes:
+    # Nivel 3: la mitad de tiempo o menos por un 5 % más de tamaño. Este mismo proceso sirve el vídeo.
+    if encoding == "br":
+        return brotli.compress(body, quality=3)
+    return gzip.compress(body, 3) if encoding == "gzip" else body
+
+
+def _send_json(body: bytes, encoding: str, status_code: int = 200,
+               cache_control: str | None = None, etag: str | None = None) -> Response:
+    headers = _cache_headers(cache_control, etag)
+    if encoding:
+        headers["Content-Encoding"] = encoding
+        headers["Vary"] = "Accept-Encoding"
+    return Response(content=body, status_code=status_code, media_type="application/json", headers=headers)
 
 
 def err(request: Request, message: str, status_code: int = 500) -> Response:
@@ -350,6 +361,43 @@ def _cat_etag(cat: Catalog) -> str:
     return f'"catalog-{cat.version}"'
 
 
+def _vod_body(encoding: str, q, typ, sort, limit, offset, genre, actor) -> tuple[bytes, str]:
+    cat = get_catalog()
+    if genre or actor:
+        rows, total = cat.browse_raw(typ, genre, actor, sort or "recent", limit, offset)
+    else:
+        rows, total = cat.search_raw(q, typ, sort, limit, offset)
+    return _pack(b'{"total":%d,"limit":%d,"offset":%d,"source":"full","items":[%b]}'
+                 % (total, min(max(0, limit), 500), max(0, offset), b",".join(rows)), encoding)
+
+
+def _pack(body: bytes, encoding: str) -> tuple[bytes, str]:
+    if len(body) <= config.COMPRESS_MIN_SIZE:
+        encoding = ""
+    return _compress(body, encoding), encoding
+
+
+# El catálogo no cambia hasta que el refresco diario reinicia el servicio.
+_vod_cached = lru_cache(maxsize=256)(_vod_body)
+
+
+@lru_cache(maxsize=64)
+def _facet_body(encoding: str, name: str, limit: int) -> tuple[bytes, str]:
+    cat = get_catalog()
+    data = cat.get_genres() if name == "genres" else cat.get_actors(limit)
+    return _pack(json.dumps({name: data}, ensure_ascii=False, separators=(",", ":")).encode(), encoding)
+
+
+def _catalog_response(request: Request, cat: Catalog, make, *args) -> Response:
+    """304 sin consultar nada; si no, ``make(codificación, *args)`` da el cuerpo ya comprimido."""
+    etag, cache_control = _cat_etag(cat), f"public, max-age={config.CATALOG_CACHE_MAX_AGE}"
+    not_modified = _not_modified(request, etag, cache_control)
+    if not_modified:
+        return not_modified
+    body, encoding = make(_encoding(request), *args)
+    return _send_json(body, encoding, 200, cache_control, etag)
+
+
 @app.get("/api/vod")
 async def vod(
     request: Request,
@@ -367,23 +415,11 @@ async def vod(
     cat, failure = _catalog_or_none(request)
     if failure:
         return failure
-    if genre or actor:
-        items, total = cat.browse(type, genre, actor, sort or "recent", limit, offset)
-    else:
-        items, total = cat.search(q, type, sort, limit, offset)
+    # El área privada se puede ampliar sin reiniciar: no se guarda.
+    make = _vod_body if type == "adult" else _vod_cached
+    response = _catalog_response(request, cat, make, q, type, sort, limit, offset, genre, actor)
     metrics.record_latency("vod.search", (time.time() - t0) * 1000)
-    return json_response(
-        request,
-        {
-            "total": total,
-            "limit": min(max(0, limit), 500),
-            "offset": max(0, offset),
-            "source": "full",
-            "items": items,
-        },
-        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
-        etag=_cat_etag(cat),
-    )
+    return response
 
 
 @app.get("/api/catalog/genres")
@@ -391,11 +427,7 @@ async def catalog_genres(request: Request):
     cat, failure = _catalog_or_none(request)
     if failure:
         return failure
-    return json_response(
-        request, {"genres": cat.get_genres()},
-        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
-        etag=_cat_etag(cat),
-    )
+    return _catalog_response(request, cat, _facet_body, "genres", 0)
 
 
 @app.get("/api/catalog/actors")
@@ -403,11 +435,7 @@ async def catalog_actors(request: Request, limit: int = 200):
     cat, failure = _catalog_or_none(request)
     if failure:
         return failure
-    return json_response(
-        request, {"actors": cat.get_actors(limit)},
-        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
-        etag=_cat_etag(cat),
-    )
+    return _catalog_response(request, cat, _facet_body, "actors", limit)
 
 
 @app.get("/api/vod/{content_id}/similar")
@@ -415,11 +443,8 @@ async def vod_similar(request: Request, content_id: str, limit: int = 12):
     cat, failure = _catalog_or_none(request)
     if failure:
         return failure
-    return json_response(
-        request, {"items": cat.similar(content_id, limit)},
-        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
-        etag=_cat_etag(cat),
-    )
+    return _catalog_response(request, cat, lambda encoding: _pack(
+        b'{"items":[%b]}' % b",".join(cat.similar_raw(content_id, limit)), encoding))
 
 
 @app.get("/api/vod/{content_id}")
@@ -427,14 +452,10 @@ async def vod_detail(request: Request, content_id: str):
     cat, failure = _catalog_or_none(request)
     if failure:
         return failure
-    item = cat.get_item(content_id, include_adult=not request.headers.get("x-xstream-public"))
+    item = cat.get_item_raw(content_id, include_adult=not request.headers.get("x-xstream-public"))
     if item is None:
         return err(request, "contentId no encontrado", 404)
-    return json_response(
-        request, {"item": item},
-        cache_control=f"public, max-age={config.CATALOG_CACHE_MAX_AGE}",
-        etag=_cat_etag(cat),
-    )
+    return _catalog_response(request, cat, lambda encoding: _pack(b'{"item":%b}' % item, encoding))
 
 
 @app.get("/api/catalogo")

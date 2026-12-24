@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.catalog import normalize  # noqa: E402
 from app.config import CATALOG_DB, LIVE_JSON  # noqa: E402
+from scripts.optimize_catalog import optimize  # noqa: E402
 
 IMAGE_HOST_CANDIDATES = (
     "cftpbe.39114gi1.com",
@@ -484,6 +485,9 @@ def refresh_catalog_db(
             )
 
         dst_con.commit()
+        # Listados, búsquedas y similares ya hechos, índices correctos y archivo sin huecos.
+        # Si algo falla aquí, no se publica nada y sigue en servicio el catálogo anterior.
+        optimize(dst_con)
         try:
             dst_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             dst_con.execute("PRAGMA journal_mode=DELETE")

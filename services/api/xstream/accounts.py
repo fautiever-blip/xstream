@@ -95,6 +95,21 @@ def limit(request, group, maximum):
         raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
 
 
+_seen = {"window": 0}
+
+
+def limit_in_memory(request, group, maximum):
+    """Como ``limit``, sin escribir en disco: para lecturas públicas, que no protegen cuentas."""
+    window = int(time.time()) // 300
+    if _seen["window"] != window:
+        _seen.clear()
+        _seen["window"] = window
+    key = group + ":" + client_ip(request)
+    _seen[key] = _seen.get(key, 0) + 1
+    if _seen[key] > maximum:
+        raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
+
+
 @router.post("/accounts/register")
 def register(data: Login, request: Request):
     limit(request, "register", 5)

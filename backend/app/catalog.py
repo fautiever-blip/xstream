@@ -1,7 +1,9 @@
 """Catálogo SQLite de solo lectura con FTS5 (trigram) e índices.
 
 El archivo ``catalog.db`` lo construye ``scripts/build_catalog.py`` a partir del
-``catalogo_completo.db`` del backend viejo. Este módulo solo lo lee:
+``catalogo_completo.db`` del backend viejo, y ``scripts/optimize_catalog.py`` le deja hechas
+las tablas de lectura rápida en cada refresco: con ellas responde ``catalog_fast.py``. Las
+consultas de este módulo son la alternativa para una base sin optimizar:
 
 - Búsquedas de 1–2 caracteres: prefijo por índice sobre ``name_norm``/``alias_norm``.
 - Búsquedas de 3+ caracteres: ``titles_fts MATCH`` (FTS5 trigram) sobre el texto
@@ -21,6 +23,7 @@ import unicodedata
 from pathlib import Path
 
 from . import config
+from .catalog_fast import SIMILAR, open_fast
 
 
 def normalize(s: str | None) -> str:
@@ -55,17 +58,24 @@ def _sort_key(sort: str):
     return lambda c: c.get("name_norm") or ""
 
 
+def _dumps(item: dict) -> bytes:
+    return json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()
+
+
 class Catalog:
     def __init__(self, db_path: Path | str):
         self.path = str(db_path)
-        self._conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        self._conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True,
+                                     check_same_thread=False, timeout=30)
         self._conn.row_factory = sqlite3.Row
         try:
-            self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA query_only=ON")
             # name_norm/alias_norm ya están normalizados (minúsculas), así que el
             # LIKE debe ser case-sensitive para poder usar los índices de prefijo.
             self._conn.execute("PRAGMA case_sensitive_like=ON")
+            # La base cabe entera: se mapea en la memoria que comparten los dos servicios.
+            self._conn.execute("PRAGMA mmap_size=268435456")
+            self._conn.execute("PRAGMA cache_size=-32000")
         except sqlite3.DatabaseError:
             pass
         self._lock = threading.RLock()
@@ -93,6 +103,7 @@ class Catalog:
         # Índice en memoria: contentId -> (set(géneros), set(actores)).
         self._index: dict | None = None
         self._actor_to_ids: dict | None = None
+        self.fast = open_fast(self._conn, self._lock)
 
     # -- infra ------------------------------------------------------------ #
     def _table_exists(self, name: str) -> bool:
@@ -150,6 +161,11 @@ class Catalog:
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[dict], int]:
+        rows, total = self.search_raw(q, typ, sort, limit, offset)
+        return [json.loads(r) for r in rows], total
+
+    def search_raw(self, q="", typ="all", sort="name", limit=100, offset=0) -> tuple[list[bytes], int]:
+        """Como ``search``, con cada ficha en el JSON ya guardado: se responde sin rehacerlo."""
         q = normalize(q)
         typ = typ or "all"
         limit = max(0, min(int(limit), 500))
@@ -173,8 +189,10 @@ class Catalog:
                     f"SELECT contentId, item_json FROM {table}{w} {order} LIMIT ? OFFSET ?",
                     params + [limit, offset],
                 ).fetchall()
-            return [json.loads(r["item_json"]) for r in rows], total
+            return [r["item_json"].encode() for r in rows], total
 
+        if self.fast:
+            return self.fast.search(q, typ, sort, limit, offset)
         with self._lock:
             if q:
                 if len(q) < 3:
@@ -186,13 +204,11 @@ class Catalog:
                 total = len(cands)
                 cands.sort(key=_sort_key(sort))
                 ids = [c["contentId"] for c in cands[offset : offset + limit]]
-                items = self._fetch_items(ids)
-                return items, total
+                return [_dumps(i) for i in self._fetch_items(ids)], total
 
             total = self._count_all(typ)
             rows = self._all_rows(typ, sort, limit, offset)
-            items = [json.loads(r["item_json"]) for r in rows]
-            return items, total
+            return [r["item_json"].encode() for r in rows], total
 
     def _prefix_candidates(self, q: str) -> list[dict]:
         prefix = q + "%"
@@ -301,6 +317,8 @@ class Catalog:
     def get_genres(self) -> list[dict]:
         """Géneros distintos con su número de títulos (ordenados por frecuencia)."""
         with self._lock:
+            if self._genres is None and self.fast:
+                self._genres = self.fast.genres()
             if self._genres is None:
                 counts: dict[str, int] = {}
                 for (tags,) in self._conn.execute("SELECT tags FROM titles"):
@@ -316,6 +334,8 @@ class Catalog:
 
     def get_actors(self, limit: int = 200) -> list[dict]:
         """Actores más frecuentes con su número de títulos."""
+        if self.fast:
+            return self.fast.actors(limit)
         self._ensure_index()
         with self._lock:
             counts = sorted(
@@ -334,6 +354,11 @@ class Catalog:
         offset: int = 0,
     ) -> tuple[list[dict], int]:
         """Navegación por tipo/género/actor (sin búsqueda de texto)."""
+        rows, total = self.browse_raw(typ, genre, actor, sort, limit, offset)
+        return [json.loads(r) for r in rows], total
+
+    def browse_raw(self, typ="all", genre=None, actor=None, sort="recent",
+                   limit=36, offset=0) -> tuple[list[bytes], int]:
         typ = typ or "all"
         limit = max(0, min(int(limit), 500))
         offset = max(0, int(offset))
@@ -342,10 +367,13 @@ class Catalog:
             # Camino por actor: usamos el índice en memoria (solo catálogo general).
             if typ == "adult":
                 return [], 0
-            self._ensure_index()
-            with self._lock:
-                ids = list(self._actor_to_ids.get(actor, set()))
-            items = self._fetch_items(ids)
+            if self.fast:
+                items = [json.loads(r) for r in self.fast.items(self.fast.actor_ids(actor))]
+            else:
+                self._ensure_index()
+                with self._lock:
+                    ids = list(self._actor_to_ids.get(actor, set()))
+                items = self._fetch_items(ids)
             if typ not in ("", "all"):
                 items = [i for i in items if i.get("programType") == typ]
             if genre:
@@ -360,8 +388,10 @@ class Catalog:
             else:
                 items.sort(key=lambda i: (i.get("name") or "").lower())
             total = len(items)
-            return items[offset : offset + limit], total
+            return [_dumps(i) for i in items[offset : offset + limit]], total
 
+        if self.fast and typ != "adult":
+            return self.fast.search("", typ, sort, limit, offset, genre)
         where: list[str] = []
         params: list = []
         if typ not in ("", "all", "adult"):
@@ -384,10 +414,17 @@ class Catalog:
                 f"SELECT contentId, item_json FROM {table}{w} {order} LIMIT ? OFFSET ?",
                 params + [limit, offset],
             ).fetchall()
-        return [json.loads(r["item_json"]) for r in rows], total
+        return [r["item_json"].encode() for r in rows], total
+
+    def similar_raw(self, content_id: str, limit: int = 12) -> list[bytes]:
+        """Títulos parecidos por género/actores (para «te puede gustar»)."""
+        if self.fast and limit <= SIMILAR:
+            return self.fast.similar(content_id, limit)
+        return [_dumps(i) for i in self.similar(content_id, limit)]
 
     def similar(self, content_id: str, limit: int = 12) -> list[dict]:
-        """Títulos parecidos por género/actores (para «te puede gustar»)."""
+        if self.fast and limit <= SIMILAR:
+            return [json.loads(r) for r in self.similar_raw(content_id, limit)]
         item = self.get_item(content_id)
         if not item:
             return []
@@ -412,6 +449,10 @@ class Catalog:
 
     # -- ficha ------------------------------------------------------------ #
     def get_item(self, content_id: str, include_adult=True) -> dict | None:
+        raw = self.get_item_raw(content_id, include_adult)
+        return json.loads(raw) if raw else None
+
+    def get_item_raw(self, content_id: str, include_adult=True) -> bytes | None:
         with self._lock:
             row = self._conn.execute(
                 "SELECT item_json FROM titles WHERE contentId = ?", (content_id,)
@@ -421,9 +462,7 @@ class Catalog:
                     "SELECT item_json FROM adult_titles WHERE contentId = ?",
                     (content_id,),
                 ).fetchone()
-        if not row:
-            return None
-        return json.loads(row["item_json"])
+        return row["item_json"].encode() if row else None
 
     def close(self) -> None:
         try:
