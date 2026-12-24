@@ -2,19 +2,15 @@
 
 # Despliegue de Xstream en paralelo
 
-El backend anterior conserva el puerto local 80 y sus datos. FastAPI v1 escucha en 127.0.0.1:8090 y lee el mismo SQLite de catálogo. La base del panel y las claves de dispositivos están en `/var/lib/xstream-platform`. Los archivos de una versión se sirven desde el enlace `/opt/xstream-platform/current`.
-
-El proxy recibe HTTP en el puerto público 80 y TLS en el puerto 443. Cloudflare aplica SSL estricto solo a `ogcorps.com` y redirige HTTP a HTTPS, excepto las validaciones ACME. La PWA se compila sin `VITE_XSTREAM_SECURE_ORIGIN` para que cuentas, panel y vinculación usen el dominio principal. El puerto 8443 sigue operativo para versiones anteriores.
-
-La renovación usa Certbot con el directorio web `/opt/xstream-platform/current/apps/pwa/dist`. Un temporizador instala el nuevo certificado y recarga Caddy mediante un socket Unix. La clave privada del certificado y `/etc/xstream-platform/platform.env` se mantienen fuera del repositorio.
+La configuración actual se documenta en [Protección del servicio](security/README.md). El backend de vídeo escucha en 127.0.0.1:80 y la API v04 en 127.0.0.1:8094. Caddy sirve el sitio y reenvía las solicitudes autorizadas. El temporizador de Certbot ejecuta `install-certificate` tras renovar el certificado.
 
 ## Reversión
 
-En el VPS, `sudo systemctl disable --now xstream-platform-routing` quita la redirección y devuelve el dominio al backend anterior. Su servicio se mantiene iniciado en todo momento. Es posible reactivar el proxy con `sudo systemctl enable --now xstream-platform-routing` después de verificar que `http://127.0.0.1:8088/api/v1/health` responde 200.
+Conservar la redirección pública, el firewall y los enlaces a la interfaz local. Restaurar juntos los archivos de la versión estable y sus unidades compatibles, validar el proxy y comprobar la salud por HTTPS y la reproducción autenticada. Desactivar el enrutamiento público interrumpiría el servicio.
 
 ## Panel
 
-Abre [Administración de Xstream](https://ogcorps.com/admin/). Obtén la clave en una terminal privada con `ssh xstream "sed -n 's/^XSTREAM_ADMIN_TOKEN=//p' /etc/xstream-platform/platform.env"`. El panel conserva la clave en memoria mientras está abierto. Para activar GA4 configura `XSTREAM_GA4_PROPERTY_ID` y `GOOGLE_APPLICATION_CREDENTIALS` en el mismo archivo del entorno y permite al usuario del servicio leer el JSON fuera del repositorio.
+Abre [Administración de Xstream](https://ogcorps.com/admin/). Usa una credencial de administración desde el almacén seguro de la organización. El panel conserva la clave en memoria mientras está abierto. Para activar GA4 configura `XSTREAM_GA4_PROPERTY_ID` y `GOOGLE_APPLICATION_CREDENTIALS` en el mismo archivo del entorno y permite al usuario del servicio leer el JSON fuera del repositorio.
 
 ## Versión 0.2
 

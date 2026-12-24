@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from .media import probe
+from .media import probe, transport_url
 
 from . import config
 from .catalog import get_catalog
@@ -354,9 +354,9 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
             "App": "com.android.msandroid",
             "App-Version": "49920",
         }
-        media_url = f"{base}/vod/{media_code}_media.{ext}"
-        idxg_url = f"{base}/vod/{media_code}_idx.idxg"
         try:
+            media_url = transport_url(f"{base}/vod/{media_code}_media.{ext}")
+            idxg_url = transport_url(f"{base}/vod/{media_code}_idx.idxg")
             st, head = _http_get(media_url, hdrs, rng="bytes=0-187", timeout=15, max_bytes=256)
             if not head.startswith(b"\x47"):
                 raise RuntimeError("media.ts sin sincronía MPEG-TS")

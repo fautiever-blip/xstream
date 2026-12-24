@@ -74,6 +74,42 @@ class Playback(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class BodyLimit:
+    """Reject oversized requests before FastAPI decodes JSON, including streamed requests."""
+
+    def __init__(self, app, maximum=1024 * 1024):
+        self.app, self.maximum = app, maximum
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        length = dict(scope["headers"]).get(b"content-length", b"0")
+        if not length.isdigit() or len(length) > 20 or int(length) > self.maximum:
+            return await JSONResponse({"detail": "Solicitud demasiado grande"}, 413)(scope, receive, send)
+        if scope["method"] in ("GET", "HEAD", "OPTIONS") and length == b"0":
+            return await self.app(scope, receive, send)
+        data = bytearray()
+        while True:
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                return
+            chunk = event.get("body", b"")
+            if len(data) + len(chunk) > self.maximum:
+                return await JSONResponse({"detail": "Solicitud demasiado grande"}, 413)(scope, receive, send)
+            data.extend(chunk)
+            if not event.get("more_body"):
+                break
+
+        async def replay():
+            nonlocal data
+            if data is None:
+                return await receive()
+            body, data = bytes(data), None
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
 def create_app(db=CATALOG_DB, state_db=None):
     @asynccontextmanager
     async def lifespan(app):
@@ -97,7 +133,16 @@ def create_app(db=CATALOG_DB, state_db=None):
 
         app.state.catalog_page = cached_page
         upstream = os.getenv("XSTREAM_LEGACY_ORIGIN", "http://127.0.0.1:8081")
-        async with httpx.AsyncClient(base_url=upstream, timeout=httpx.Timeout(95, connect=3)) as client:
+        headers = {}
+        if os.getenv("XSTREAM_REQUIRE_ORIGIN_KEY") == "1":
+            if upstream != "http://127.0.0.1:80":
+                raise RuntimeError("Invalid internal origin")
+            key = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "origin.key").read_text().strip()
+            if not re.fullmatch("[0-9a-f]{64}", key):
+                raise RuntimeError("Invalid origin credential")
+            headers["X-Xstream-Origin-Key"] = key
+        async with httpx.AsyncClient(base_url=upstream, headers=headers, trust_env=False,
+                                     timeout=httpx.Timeout(95, connect=3)) as client:
             app.state.upstream = client
             try:
                 yield
@@ -134,6 +179,8 @@ def create_app(db=CATALOG_DB, state_db=None):
             allow_headers=["Authorization", "Content-Type"], max_age=600,
         )
 
+    app.add_middleware(BodyLimit)
+
     def admin(request: Request, credentials: Credentials):
         key = os.getenv("XSTREAM_ADMIN_TOKEN", "")
         if len(key) < 32:
@@ -142,6 +189,8 @@ def create_app(db=CATALOG_DB, state_db=None):
         if secrets.compare_digest(candidate, key.encode()):
             return
         peer = request.client.host if request.client else ""
+        if candidate:
+            auth_limit(request, "admin", 12)
         if candidate and len(candidate) <= 128:
             hashes = []
             if len(credentials.credentials) >= 8:
@@ -153,9 +202,9 @@ def create_app(db=CATALOG_DB, state_db=None):
                     continue
                 salt = bytes.fromhex(stored.split(":")[0])
                 if secrets.compare_digest(hash_password(credentials.credentials, salt), stored):
+                    with request.app.state.store.db() as conn:
+                        conn.execute("DELETE FROM auth_limits WHERE scope=?", ("admin:" + peer,))
                     return
-        if candidate:
-            auth_limit(request, "admin", 12)
         raise HTTPException(401, "Acceso de administración requerido")
 
     def device(request: Request, credentials: Credentials):

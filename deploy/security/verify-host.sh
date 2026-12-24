@@ -58,3 +58,27 @@ for url in http://127.0.0.1/api/health http://127.0.0.1:8094/api/v1/health; do
     curl --max-time 12 -fsS -o /dev/null "$url"
 done
 echo "OK resolver and API"
+for version in v02 v03; do
+    unit=xstream-platform-api-$version
+    ! systemctl is-active --quiet "$unit" || exit 1
+    ! systemctl is-enabled --quiet "$unit" || exit 1
+done
+test -z "$(ss -Hlnt '( sport = :8091 or sport = :8093 )')"
+test "$(ss -Hlnt '( sport = :8094 )' | awk '{print $4}')" = '127.0.0.1:8094'
+systemctl show -p ExecStart --value xstream-platform-api-v04 | grep -Fq '/venv-v04/bin/uvicorn'
+visudo -cq
+if sudo -l -U ubuntu | grep -q NOPASSWD; then exit 1; fi
+echo "OK v04 and sudo"
+edge=$(systemctl show -p MainPID --value xstream-platform-edge)
+test "$(ps -o user= -p "$edge" | xargs)" = xstream-edge
+test "$(readlink "/proc/$edge/exe")" = /opt/xstream-platform/tools/caddy-2.11.9/caddy
+for file in /etc/xstream-edge/tls/privkey.pem /etc/xstream/origin.key; do
+    test "$(stat -c '%U:%G:%a' "$file")" = 'root:root:600'
+    runuser -u xstream-platform -- test ! -r "$file"
+done
+test ! -e /var/lib/xstream-platform/tls/privkey.pem
+test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1/api/live)" = 401
+for path in / /admin/ /api/v1/health /api/live; do
+    curl --resolve ogcorps.com:8443:127.0.0.1 --max-time 15 -fsS -o /dev/null "https://ogcorps.com:8443$path"
+done
+echo "OK isolated Caddy, TLS, origin authentication and public routes"

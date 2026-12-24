@@ -90,7 +90,7 @@ def checked_grant(request: Request, token: str):
             WHERE g.token_hash=? AND g.expires>? AND u.enabled=1 AND s.enabled=1
             AND (s.expires_on IS NULL OR s.expires_on>=date('now'))
             AND (t.private_hash IS NULL OR p.expires>?)
-            AND (d.enabled=1 OR a.expires>?)
+            AND ((d.enabled=1 AND (d.token_expires IS NULL OR d.token_expires>unixepoch())) OR a.expires>?)
         """, (digest(token), now, now, now)).fetchone()
     if row is None:
         raise HTTPException(401, "La sesión de reproducción venció")

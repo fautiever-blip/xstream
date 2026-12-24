@@ -51,6 +51,19 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+ROKU_TOKEN_SECONDS = 30 * 86400
+
+
+def issue_device(conn, user_id, name, platform):
+    token = secrets.token_urlsafe(32)
+    expiry = int(time.time()) + ROKU_TOKEN_SECONDS if platform.strip().lower() == "roku" else None
+    row = conn.execute(
+        "INSERT INTO devices(user_id,name,platform,token_hash,token_expires) VALUES(?,?,?,?,?)",
+        (user_id, name, platform, digest(token), expiry),
+    )
+    return row.lastrowid, token, expiry
+
+
 class Store:
     def __init__(self, path):
         self.path = Path(path)
@@ -58,6 +71,13 @@ class Store:
         with self.db() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            if "token_expires" not in {c[1] for c in conn.execute("PRAGMA table_info(devices)")}:
+                conn.execute("ALTER TABLE devices ADD COLUMN token_expires INTEGER")
+            # Give pre-migration Roku devices one term. Restarts never renew a token.
+            conn.execute("""UPDATE devices SET token_expires=unixepoch()+?
+                            WHERE lower(trim(platform))='roku' AND token_expires IS NULL""",
+                         (ROKU_TOKEN_SECONDS,))
 
     @contextmanager
     def db(self):
@@ -79,19 +99,16 @@ class Store:
                 FROM devices d
                 JOIN users u ON d.user_id=u.id
                 JOIN subscriptions s ON d.user_id=s.user_id
-                WHERE d.token_hash=? AND d.enabled=1 AND u.enabled=1 AND s.enabled=1
+                WHERE d.token_hash=? AND (d.token_expires IS NULL OR d.token_expires>unixepoch())
+                AND d.enabled=1 AND u.enabled=1 AND s.enabled=1
                 AND (s.expires_on IS NULL OR s.expires_on>=date('now'))
             """, (digest(token),)).fetchone()
         return dict(row) if row else None
 
     def add_device(self, user_id, name, platform):
-        token = secrets.token_urlsafe(32)
         with self.db() as conn:
-            row = conn.execute(
-                "INSERT INTO devices(user_id,name,platform,token_hash) VALUES(?,?,?,?)",
-                (user_id, name, platform, digest(token)),
-            )
-            return row.lastrowid, token
+            key, token, _ = issue_device(conn, user_id, name, platform)
+            return key, token
 
     def save_event(self, device_id, name, startup_ms):
         now = int(time.time())
@@ -181,6 +198,7 @@ class Store:
                    JOIN users u ON d.user_id=u.id
                    JOIN subscriptions s ON d.user_id=s.user_id
                    WHERE d.enabled=1 AND u.enabled=1 AND s.enabled=1 AND d.last_seen>=?
+                   AND (d.token_expires IS NULL OR d.token_expires>unixepoch())
                    AND (s.expires_on IS NULL OR s.expires_on>=date('now'))""", (now - 120,)
             ).fetchone()[0]
             events = conn.execute(

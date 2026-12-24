@@ -16,7 +16,7 @@ import re
 import secrets
 import time
 import urllib.parse
-from .media import MediaPolicyError, check_url, probe
+from .media import MediaPolicyError, check_url, probe, transport_url
 
 from . import config
 from .resolver import SingleFlight, portal_call, url_expiry
@@ -76,10 +76,10 @@ def resolve_live(channel_code: str, title: str | None = None) -> dict:
     #    un par de segundos de retraso en ocasiones).
     last = None
     for host, auth_base in cdns:
-        url = f"http://{host}/live/{play_code}.m3u8"
         try:
+            url = transport_url(f"http://{host}/live/{play_code}.m3u8")
             headers, now_ms = portal_live.live_headers(auth_base, license_)
-        except RuntimeError as e:
+        except (RuntimeError, MediaPolicyError) as e:
             last = e
             continue
         for attempt in range(2):

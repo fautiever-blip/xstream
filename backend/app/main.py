@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
+import secrets
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -186,6 +188,43 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Xuper Backend", lifespan=lifespan)
+
+
+def load_origin_key():
+    if os.getenv("XSTREAM_REQUIRE_ORIGIN_KEY") != "1":
+        return None
+    key = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "origin.key").read_bytes().strip()
+    if len(key) != 64 or any(c not in b"0123456789abcdef" for c in key):
+        raise RuntimeError("Invalid origin credential")
+    return key
+
+
+ORIGIN_KEY = load_origin_key()
+
+
+class OriginGuard:
+    """Only the platform can request playback or unfiltered catalogue data."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if ORIGIN_KEY and scope["type"] == "http":
+            key = dict(scope["headers"]).get(b"x-xstream-origin-key", b"")
+            if not secrets.compare_digest(key, ORIGIN_KEY):
+                path = scope["path"]
+                public = (path in ("/api/health", "/api/vod", "/api/catalogo", "/api/catalog/genres",
+                                   "/api/catalog/actors", "/favicon.ico")
+                          or path.startswith(("/api/vod/", "/assets/", "/art/", "/icons/"))
+                          or (path.count("/") == 1 and path.endswith(".woff2")))
+                if scope["method"] not in ("GET", "HEAD") or not public:
+                    return await Response(status_code=401)(scope, receive, send)
+                headers = [(k, v) for k, v in scope["headers"] if k != b"x-xstream-public"]
+                scope = dict(scope, headers=headers + [(b"x-xstream-public", b"1")])
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(OriginGuard)
 
 @app.exception_handler(MediaPolicyError)
 async def media_policy_error(request: Request, exc: MediaPolicyError):

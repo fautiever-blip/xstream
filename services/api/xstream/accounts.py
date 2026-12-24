@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from .store import digest
+from .store import digest, issue_device
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS account_logins(
@@ -73,12 +73,7 @@ def setup_accounts(store):
 
 
 def client_ip(request):
-    cf = request.headers.get("cf-connecting-ip", "")
-    if cf:
-        return cf
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()
+    # Uvicorn accepts forwarding only from the local edge.
     return request.client.host if request.client else "unknown"
 
 
@@ -86,7 +81,6 @@ def limit(request, group, maximum):
     now = int(time.time())
     window = now // 300
     key = group + ":" + client_ip(request)
-    # Separate requests from the same credential target as well as from one source.
     store = request.app.state.store
     with store.db() as conn:
         conn.execute("DELETE FROM auth_limits WHERE window < ?", (window - 2,))
@@ -185,7 +179,7 @@ def change_password(data: PasswordUpdate, request: Request):
         conn.execute("UPDATE account_logins SET password_hash=? WHERE user_id=?", (hash_password(data.new), account["user_id"]))
         conn.execute("DELETE FROM account_sessions WHERE user_id=?", (account["user_id"],))
         conn.execute("DELETE FROM roku_links WHERE user_id=?", (account["user_id"],))
-        conn.execute("UPDATE devices SET enabled=0 WHERE user_id=?", (account["user_id"],))
+        conn.execute("UPDATE devices SET enabled=0, token_expires=0 WHERE user_id=?", (account["user_id"],))
     response = no_store({"state": "password_changed"})
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     return response
@@ -280,14 +274,10 @@ def poll(code: str, data: PairPoll, request: Request):
             raise HTTPException(403, "La suscripción ya no está activa")
         platform = row["platform"]
         label = "Android TV" if platform == "android-tv" else "Roku"
-        token = secrets.token_urlsafe(32)
-        conn.execute(
-            "INSERT INTO devices(user_id,name,platform,token_hash) VALUES(?,?,?,?)",
-            (row["user_id"], label + " vinculado por QR", platform, digest(token)),
-        )
+        _, token, expiry = issue_device(conn, row["user_id"], label + " vinculado por QR", platform)
         conn.execute("DELETE FROM roku_links WHERE code=?", (code,))
     request.app.state.store.notify(row["user_id"], "Bienvenido a Xstream", "Dispositivo vinculado correctamente", "welcome")
-    return no_store({"state": "linked", "token": token})
+    return no_store({"state": "linked", "token": token, "expiresAt": expiry})
 
 
 def signed_in(request):
@@ -313,7 +303,8 @@ def devices(request: Request):
     uid = signed_in(request)["user_id"]
     with request.app.state.store.db() as conn:
         items = [dict(r) for r in conn.execute(
-            "SELECT id,name,platform,last_seen FROM devices WHERE user_id=? AND enabled=1 ORDER BY id DESC", (uid,))]
+            """SELECT id,name,platform,last_seen,token_expires FROM devices WHERE user_id=? AND enabled=1
+            AND (token_expires IS NULL OR token_expires>unixepoch()) ORDER BY id DESC""", (uid,))]
     return no_store({"items": items})
 
 
@@ -321,7 +312,7 @@ def devices(request: Request):
 def revoke(device_id: int, request: Request):
     uid = signed_in(request)["user_id"]
     with request.app.state.store.db() as conn:
-        if not conn.execute("UPDATE devices SET enabled=0 WHERE id=? AND user_id=?", (device_id, uid)).rowcount:
+        if not conn.execute("UPDATE devices SET enabled=0, token_expires=0 WHERE id=? AND user_id=?", (device_id, uid)).rowcount:
             raise HTTPException(404, "Dispositivo no encontrado")
     return no_store({"state": "revoked"})
 
@@ -332,7 +323,7 @@ def forget_tv(request: Request):
     if not auth.startswith("Bearer "):
         raise HTTPException(401, "Vuelve a vincular el dispositivo")
     with request.app.state.store.db() as conn:
-        conn.execute("UPDATE devices SET enabled=0 WHERE token_hash=?", (digest(auth[7:]),))
+        conn.execute("UPDATE devices SET enabled=0, token_expires=0 WHERE token_hash=?", (digest(auth[7:]),))
     return no_store({"state": "revoked"})
 
 

@@ -10,7 +10,9 @@ WorkingDirectory=/opt/xstream-platform/v04/services/api
 EnvironmentFile=/etc/xstream-platform/platform.env
 EnvironmentFile=-/etc/xstream-platform/accounts.env
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/xstream-platform/venv-v03/bin/uvicorn xstream.main:app --host 127.0.0.1 --port 8094 --no-server-header --no-access-log
+Environment=XSTREAM_REQUIRE_ORIGIN_KEY=1
+LoadCredential=origin.key:/etc/xstream/origin.key
+ExecStart=/opt/xstream-platform/venv-v04/bin/uvicorn xstream.main:app --host 127.0.0.1 --port 8094 --no-server-header --no-access-log --proxy-headers --forwarded-allow-ips=127.0.0.1
 Restart=on-failure
 NoNewPrivileges=yes
 PrivateTmp=yes

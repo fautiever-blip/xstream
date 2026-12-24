@@ -1,14 +1,18 @@
 #!/bin/sh
 set -eu
 lineage=${RENEWED_LINEAGE:-/var/lib/xstream-platform-cert/production/live/ogcorps.com}
-destination=/var/lib/xstream-platform/tls
-proxy=/opt/xstream-platform/tools/caddy-package/usr/bin/caddy
+umask 077
+destination=/etc/xstream-edge/tls
+proxy=/opt/xstream-platform/tools/caddy-2.11.9/caddy
 config=/opt/xstream-platform/current/deploy/Caddyfile
-install -d -o root -g xstream-platform -m 0750 "$destination"
-install -o root -g xstream-platform -m 0640 "$lineage/fullchain.pem" "$destination/fullchain.pem.next"
-install -o root -g xstream-platform -m 0640 "$lineage/privkey.pem" "$destination/privkey.pem.next"
-mv "$destination/fullchain.pem.next" "$destination/fullchain.pem"
-mv "$destination/privkey.pem.next" "$destination/privkey.pem"
-if [ -S /run/xstream-platform-edge/admin.sock ]; then
-    "$proxy" reload --force --address unix//run/xstream-platform-edge/admin.sock --config "$config" --adapter caddyfile
-fi
+install -d -o root -g root -m 0700 "$destination"
+next=$(mktemp -d "$destination/next.XXXXXXXX")
+trap 'rm -f "$next/privkey.pem" "$next/fullchain.pem"; rmdir "$next"' EXIT
+for file in fullchain.pem privkey.pem; do
+    install -o root -g root -m 0600 "$lineage/$file" "$next/$file"
+done
+CREDENTIALS_DIRECTORY="$next" "$proxy" validate --config "$config" --adapter caddyfile
+mv "$next/fullchain.pem" "$destination/fullchain.pem"
+mv "$next/privkey.pem" "$destination/privkey.pem"
+# systemd refreshes LoadCredential files when starting the service.
+systemctl try-restart xstream-platform-edge.service

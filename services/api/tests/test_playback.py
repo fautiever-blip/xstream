@@ -73,5 +73,19 @@ class Security(TestCase):
                 assert post(f"accounts/devices/{device['id']}/revoke").status_code == 200
                 assert c.get(segment, headers=auth).status_code == 401
                 assert post("playback/one", token=key).status_code == 401
+                pair = post("roku-links").json()
+                path = "roku-links/" + pair["code"]
+                assert post(path + "/approve").status_code == 200
+                linked = post(path + "/poll", {"claim": pair["claim"]}).json()
+                auth = {"Authorization": "Bearer " + linked["token"]}
+                playlist = post("playback/one", token=linked["token"]).json()["hlsH264"]
+                assert c.get(playlist, headers=auth).status_code == 200
+                with c.app.state.store.db() as db:
+                    seconds = db.execute("SELECT token_expires-unixepoch() FROM devices WHERE platform='roku'").fetchone()[0]
+                    assert 30 * 86400 - 10 <= seconds <= 30 * 86400
+                    db.execute("UPDATE devices SET token_expires=unixepoch()-1 WHERE platform='roku'")
+                assert c.get(playlist, headers=auth).status_code == 401
+                assert post("playback/one", token=linked["token"]).status_code == 401
+                assert not c.get(api + "accounts/devices").json()["items"]
                 post("accounts/logout")
                 assert c.get(web).status_code == 401

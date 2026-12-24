@@ -9,7 +9,7 @@ import ipaddress
 import os
 import re
 import socket
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 from yarl import URL
@@ -51,6 +51,18 @@ def check_url(url: str):
     ):
         raise MediaPolicyError("Origen de medios no permitido")
     return parts
+
+
+def transport_url(url: str) -> str:
+    parts = check_url(url)
+    if parts.scheme == "https":
+        return url
+    setting = "XSTREAM_HTTP_LIVE_HOSTS" if parts.path.startswith("/live/") else "XSTREAM_HTTP_VOD_HOSTS"
+    exceptions = {host.strip().lower() for host in os.getenv(setting, "").split(",") if host.strip()}
+    if parts.hostname in exceptions:
+        return url
+    # Preserve signed query bytes and never retry over plaintext after TLS failure.
+    return urlunsplit(("https", parts.hostname, parts.path, parts.query, ""))
 
 
 def public_socket(addr_info):
@@ -152,14 +164,14 @@ class MediaClient:
         h = self._headers(headers, {"Range": f"bytes={start}-{end}"})
         s = await self._get()
         t = aiohttp.ClientTimeout(total=timeout)
-        check_url(url)
+        url = transport_url(url)
         async with s.get(
             URL(url, encoded=True), headers=h, timeout=t, allow_redirects=False
         ) as resp:
             validate_response(resp)
             if resp.status not in (200, 206):
                 raise RuntimeError(f"CDN status {resp.status}")
-            data = await resp.read()
+            data = await read_bounded(resp, end - start + 1)
         return data
 
     async def open_stream(
@@ -170,7 +182,7 @@ class MediaClient:
         if range_header:
             h["Range"] = range_header
         s = await self._get()
-        check_url(url)
+        url = transport_url(url)
         return validate_response(
             await s.get(URL(url, encoded=True), headers=h, allow_redirects=False)
         )

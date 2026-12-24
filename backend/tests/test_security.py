@@ -40,6 +40,29 @@ class Security(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    def test_http_exceptions_are_exact_and_scoped(self):
+        with patch.dict("os.environ", {"XSTREAM_HTTP_LIVE_HOSTS": "cdn.example", "XSTREAM_HTTP_VOD_HOSTS": ""}):
+            url = "http://cdn.example/live/demo.m3u8"
+            self.assertEqual(media.transport_url(url), url)
+            for other in (url.replace("cdn.", "sub.cdn."), url.replace("live", "vod") + "?sig=x%2Fy"):
+                self.assertEqual(media.transport_url(other), other.replace("http:", "https:"))
+            self.assertEqual(media.transport_url(ENTRY), ENTRY)
+
+    async def test_origin_requires_service_credential(self):
+        app = AsyncMock()
+        guard = main.OriginGuard(app)
+        scope = dict(type="http", method="GET", path="/api/live", headers=[])
+        send = AsyncMock()
+        with patch.object(main, "ORIGIN_KEY", b"fixture"):
+            await guard(scope, AsyncMock(), send)
+            self.assertEqual(send.await_args_list[0].args[0]["status"], 401)
+            app.assert_not_awaited()
+            await guard(dict(scope, path="/api/vod"), AsyncMock(), send)
+            self.assertIn((b"x-xstream-public", b"1"), app.await_args.args[0]["headers"])
+            scope["headers"] = [(b"x-xstream-origin-key", b"fixture")]
+            await guard(scope, AsyncMock(), send)
+            self.assertEqual(app.await_args.args[0], scope)
+
     async def test_unissued_urls_are_not_fetched(self):
         for value in ("https://other.example/live/demo/demo_1.ts", ENTRY, "unknown"):
             res = await main.live_proxy_segment(SID, value, self.req)
