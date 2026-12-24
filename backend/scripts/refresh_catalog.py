@@ -96,7 +96,7 @@ def compute_updated_num(
     """Ordena lo más nuevo primero sin que re-indexados antiguos tapen estrenos."""
     if not has_poster:
         return 0
-    cap = now + 60 * 86400
+    cap = now + 86400
     rt_ts = min(parse_timestamp(item.get("releaseTime")), cap)
     ut_ts = min(parse_timestamp(item.get("updateTime")), cap)
     if rt_ts == 0:
@@ -207,17 +207,19 @@ def fetch_column_pages(
             "score": "",
         }
         data = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 data = call("v3/filterByContent", params, timeout=30)
                 break
             except Exception as exc:
-                if attempt < 2:
-                    time.sleep(2.0 * (attempt + 1))
+                if attempt < 1:
+                    time.sleep(3.0)
                     continue
-                raise RuntimeError(
-                    f"columnId={column_id} page={page} falló: {str(exc)[:120]}"
-                ) from exc
+                print(
+                    f"[refresh_catalog] AVISO columna {column_id} page={page}: {str(exc)[:120]}",
+                    flush=True,
+                )
+                return collected
         assets = (data or {}).get("assetList") or []
         if not assets:
             break
@@ -225,7 +227,7 @@ def fetch_column_pages(
         total_size = int((data or {}).get("totalSize") or 0)
         if len(assets) < page_size or (total_size and page * page_size >= total_size):
             break
-        time.sleep(0.35)
+        time.sleep(0.8)
     return collected
 
 
@@ -519,7 +521,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Refresca catalog.db y repara pósters CDN.")
     parser.add_argument("--db", type=Path, default=CATALOG_DB)
     parser.add_argument("--live", type=Path, default=LIVE_JSON)
-    parser.add_argument("--pages", type=int, default=10, help="Páginas por columna (500/pág).")
+    parser.add_argument("--pages", type=int, default=4, help="Páginas por columna (500/pág).")
     parser.add_argument("--repair-only", action="store_true", help="No consulta PortalCore; solo repara URLs y fechas.")
     parser.add_argument("--with-live", action="store_true", help="Ejecuta refresh_live antes de normalizar live_channels.json.")
     args = parser.parse_args()

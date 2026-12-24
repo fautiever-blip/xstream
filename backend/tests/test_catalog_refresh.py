@@ -147,6 +147,24 @@ class CatalogRefreshTest(TestCase):
         self.assertEqual(compute_updated_num(old_item, now, has_poster=True), parse_timestamp("1983-12-22"))
         # Ficha sin póster queda relegada al final.
         self.assertEqual(compute_updated_num(new_item, now, has_poster=False), 0)
+        # Fecha futura (> +1 día) se acota para no congelar el primer lugar.
+        promo_future = {"releaseTime": "2027-01-22", "updateTime": "2026-12-17T02:14:53Z"}
+        self.assertLessEqual(compute_updated_num(promo_future, now, has_poster=True), now + 86400)
+
+    def test_fetch_column_pages_keeps_partial_pages_on_error(self):
+        from scripts.refresh_catalog import fetch_column_pages
+
+        calls = []
+
+        def flaky_call(ep, params, timeout=30):
+            calls.append(params["pageNum"])
+            if params["pageNum"] == 1:
+                return {"assetList": [{"contentId": "a1"}], "totalSize": 1000}
+            raise RuntimeError("aaa100027")
+
+        items = fetch_column_pages(flaky_call, "76177", max_pages=3, page_size=1)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["contentId"], "a1")
 
     def test_rewrite_poster_url_normalizes_cdn_hosts(self):
         self.assertEqual(
