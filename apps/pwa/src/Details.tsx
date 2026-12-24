@@ -364,13 +364,12 @@ export default function Details({
   }, [id])
   const targetEp = item ? Math.min(episode, episodes(item)) : episode
   const prev = history.find((x) => x.item.contentId === id)
-  // Precarga inteligente: prepara hls.js y la sesión/segmento 0 al abrir la ficha.
+  // Precarga inteligente: prepara hls.js y la sesión/segmento 0 al abrir la ficha sin esperar metadatos.
   useEffect(() => {
     if (watching) return
     preloadHlsEngine().catch(() => {})
-    if (!item) return
     preloadMedia('vod', id, { episode: prev?.episode || targetEp, hevc: canPlayHevc() })
-  }, [watching, id, Boolean(item), prev?.episode, targetEp])
+  }, [watching, id, prev?.episode, targetEp])
   if (!item)
     return error ? (
       <Empty icon="warning-circle" label={error}>

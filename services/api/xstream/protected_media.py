@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import asyncio
 import re
 import secrets
@@ -47,7 +48,131 @@ def setup_media(store):
             conn.execute("ALTER TABLE playback_grants ADD COLUMN codec TEXT NOT NULL DEFAULT 'h264'")
 
 
-def start_preparation(app, ref, live):
+def _cache_dict(app, name):
+    d = getattr(app, name, None)
+    if d is None:
+        d = OrderedDict() if name != "inflight_media" else {}
+        setattr(app, name, d)
+    return d
+
+
+def _lru_get(app, name, key, ttl=None):
+    cache = _cache_dict(app, name)
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    if ttl is not None:
+        ts, val = entry
+        if time.monotonic() - ts > ttl:
+            cache.pop(key, None)
+            return None
+        cache.move_to_end(key)
+        return val
+    cache.move_to_end(key)
+    return entry
+
+
+def _lru_put(app, name, key, val, maxlen=48, ttl=False):
+    cache = _cache_dict(app, name)
+    cache[key] = (time.monotonic(), val) if ttl else val
+    cache.move_to_end(key)
+    while len(cache) > maxlen:
+        cache.popitem(last=False)
+
+
+async def _singleflight(app, flight_key, coro_factory):
+    inflight = _cache_dict(app, "inflight_media")
+    task = inflight.get(flight_key)
+    if task is None:
+        task = asyncio.create_task(coro_factory())
+        inflight[flight_key] = task
+
+        def _cleanup(done):
+            if inflight.get(flight_key) is done:
+                inflight.pop(flight_key, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(_cleanup)
+    return await asyncio.shield(task)
+
+
+async def _fetch_vod_playlist(app, src_prefix, legacy_id):
+    key = (src_prefix, legacy_id)
+    cached = _lru_get(app, "vod_playlists", key)
+    if cached is not None:
+        return cached
+
+    async def load():
+        res = await app.upstream.get(f"/{src_prefix}/{legacy_id}.m3u8")
+        if res.status_code != 200 or not res.text.startswith("#EXTM3U"):
+            raise HTTPException(503, "La lista de vídeo no está disponible")
+        _lru_put(app, "vod_playlists", key, res.text, maxlen=128)
+        return res.text
+
+    try:
+        return await _singleflight(app, ("pl", key), load)
+    except httpx.RequestError as exc:
+        raise HTTPException(503, "No se pudo obtener la lista de vídeo") from exc
+
+
+async def _fetch_vod_raw_seg(app, seg_prefix, ref, number):
+    key = (seg_prefix, ref, number)
+    cached = _lru_get(app, "vod_raw_segs", key)
+    if cached is not None:
+        return cached
+
+    async def load():
+        res = await app.upstream.get(f"/{seg_prefix}/{ref}/{number}.ts")
+        res.raise_for_status()
+        _lru_put(app, "vod_raw_segs", key, res.content, maxlen=48)
+        return res.content
+
+    return await _singleflight(app, ("raw", key), load)
+
+
+async def _get_track_seg(app, seg_prefix, ref, track, mapping, number):
+    key = (seg_prefix, ref, track, number)
+    cached = _lru_get(app, "vod_track_segs", key)
+    if cached is not None:
+        return cached
+
+    async def build():
+        raw_bytes = await _fetch_vod_raw_seg(app, seg_prefix, ref, number)
+        async with app.remux:
+            data = await asyncio.to_thread(audio_tracks.remux, raw_bytes, mapping)
+        _lru_put(app, "vod_track_segs", key, data, maxlen=64)
+        return data
+
+    return await _singleflight(app, ("trk", key), build)
+
+
+def _schedule_vod_warm(app, ref, hevc, langs):
+    warm_tasks = getattr(app, "warm_tasks", None)
+    if warm_tasks is None or len(warm_tasks) >= 12:
+        return
+    src_prefix = "hls" if hevc else "hls_h264"
+    seg_prefix = "seg" if hevc else "seg_h264"
+
+    async def warm():
+        jobs = [_fetch_vod_playlist(app, src_prefix, ref)]
+        if len(langs) > 1:
+            jobs.append(_get_track_seg(app, seg_prefix, ref, "v", audio_tracks.select("v", langs), 0))
+            jobs.append(_get_track_seg(app, seg_prefix, ref, "a0", audio_tracks.select("a0", langs), 0))
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+    task = asyncio.create_task(warm())
+    warm_tasks.add(task)
+
+    def _done(t):
+        warm_tasks.discard(t)
+        if not t.cancelled():
+            t.exception()
+
+    task.add_done_callback(_done)
+
+
+def start_preparation(app, ref, live, hevc=False, warm=False):
     """Prepare only authorized starts, with bounded concurrency and no cross-user URLs."""
     tasks = app.preparing
     key = (live, ref)
@@ -58,7 +183,10 @@ def start_preparation(app, ref, live):
         try:
             if live:
                 return await live_window(app, ref)
-            return await audio_tracks.detect(app, ref)
+            langs = await audio_tracks.detect(app, ref)
+            if warm and langs is not None:
+                _schedule_vod_warm(app, ref, hevc, langs)
+            return langs
         except (httpx.HTTPError, HTTPException):
             return None
 
@@ -104,7 +232,7 @@ def issue_grant(request, result, account, web_session, *, live=False, private=No
             )
             if private:
                 conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(hevc_code), False, private))
-    start_preparation(request.app.state, ref, live)
+    start_preparation(request.app.state, ref, live, hevc=bool(hevc_code))
     if live:
         return {"hlsH264": f"/hls_h264/{code}.m3u8", "hls": f"/hls_h264/{code}.m3u8", "live": True, "codec": "h264"}
     # Keep the old field name and prefix for Roku installations that already validate them.
@@ -154,7 +282,7 @@ def schedule_preload(app, *, kind: str, key: str, episode: int = 1, hevc: bool =
                 payload = res.json()
                 ref = payload.get("sessionId") if isinstance(payload, dict) else None
                 if isinstance(ref, str) and ref:
-                    start_preparation(app, ref, kind == "live")
+                    start_preparation(app, ref, kind == "live", hevc=bool(hevc), warm=True)
             except (httpx.HTTPError, ValueError):
                 return
 
@@ -249,15 +377,10 @@ async def playlist(grant: str, request: Request):
 async def vod_playlist(request, grant, legacy_id, track="", codec="h264"):
     src_prefix = "hls" if codec == "hevc" else "hls_h264"
     seg_prefix = "seg" if codec == "hevc" else "seg_h264"
-    try:
-        response = await request.app.state.upstream.get(f"/{src_prefix}/{legacy_id}.m3u8")
-    except httpx.RequestError as exc:
-        raise HTTPException(503, "No se pudo obtener la lista de vídeo") from exc
-    if response.status_code != 200 or not response.text.startswith("#EXTM3U"):
-        raise HTTPException(503, "La lista de vídeo no está disponible")
+    text = await _fetch_vod_playlist(request.app.state, src_prefix, legacy_id)
     lines = []
     expected = re.compile(rf"/{seg_prefix}/{re.escape(legacy_id)}/([0-9]+)\.ts")
-    for line in response.text.splitlines():
+    for line in text.splitlines():
         if line.startswith("#"):
             # The original VOD endpoint has no external keys, audio groups or URI attributes.
             if "URI=" in line.upper():
@@ -278,6 +401,9 @@ async def segment(grant: str, number: int, request: Request):
     if live or number < 0 or number > 200000:
         raise HTTPException(404, "Segmento no encontrado")
     seg_prefix = "seg" if codec == "hevc" else "seg_h264"
+    cached = _lru_get(request.app.state, "vod_raw_segs", (seg_prefix, legacy_id, number))
+    if cached is not None:
+        return Response(cached, media_type="video/mp2t", headers=HEADERS)
     return await stream_segment(request, f"/{seg_prefix}/{legacy_id}/{number}.ts")
 
 
@@ -306,12 +432,9 @@ async def track_segment(request: Request, grant: str, track: str, number: int):
     app = request.app.state
     seg_prefix = "seg" if codec == "hevc" else "seg_h264"
     try:
-        raw = await app.upstream.get(f"/{seg_prefix}/{ref}/{number}.ts")
-        raw.raise_for_status()
+        data = await _get_track_seg(app, seg_prefix, ref, track, mapping, number)
     except httpx.HTTPError as exc:
         raise HTTPException(503, "Segmento temporalmente no disponible") from exc
-    async with app.remux:
-        data = await asyncio.to_thread(audio_tracks.remux, raw.content, mapping)
     return Response(data, media_type="video/mp2t", headers=HEADERS)
 
 

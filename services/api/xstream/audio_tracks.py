@@ -25,10 +25,19 @@ def _probe(data):
 async def detect(app, ref):
     if ref not in app.audio_tracks:
         try:
+            prefix = "seg"
             first = await app.upstream.get(f"/seg/{ref}/0.ts")
             if first.status_code == 404:
+                prefix = "seg_h264"
                 first = await app.upstream.get(f"/seg_h264/{ref}/0.ts")
             first.raise_for_status()
+            raw_cache = getattr(app, "vod_raw_segs", None)
+            if raw_cache is not None:
+                raw_key = (prefix, ref, 0)
+                raw_cache[raw_key] = first.content
+                raw_cache.move_to_end(raw_key)
+                while len(raw_cache) > 48:
+                    raw_cache.popitem(last=False)
             async with app.remux:
                 found = await asyncio.to_thread(_probe, first.content)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):

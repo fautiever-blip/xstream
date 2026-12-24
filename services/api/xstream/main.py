@@ -119,6 +119,16 @@ class BodyLimit:
         await self.app(scope, replay, send)
 
 
+class MediaSafeGZipMiddleware(GZipMiddleware):
+    """Apply GZip only to non-TS responses so video/mp2t segments never stall on CPU compression."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path", "").endswith(".ts"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 def create_app(db=CATALOG_DB, state_db=None):
     @asynccontextmanager
     async def lifespan(app):
@@ -126,12 +136,18 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.guide_until = 0
         app.state.direct_live = os.getenv("XSTREAM_DIRECT_LIVE") == "1"
         app.state.preparing = {}
+        app.state.warm_tasks = set()
         app.state.preloading = {}
         app.state.preload_sem = asyncio.Semaphore(4)
         app.state.live_segments = OrderedDict()
         app.state.live_windows = OrderedDict()
+        app.state.live_seg_bytes = OrderedDict()
+        app.state.vod_playlists = OrderedDict()
+        app.state.vod_raw_segs = OrderedDict()
+        app.state.vod_track_segs = OrderedDict()
+        app.state.inflight_media = {}
         app.state.audio_tracks = OrderedDict()
-        app.state.remux = asyncio.Semaphore(4)
+        app.state.remux = asyncio.Semaphore(6)
         app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
         setup_accounts(app.state.store)
         setup_media(app.state.store)
@@ -162,9 +178,10 @@ def create_app(db=CATALOG_DB, state_db=None):
             finally:
                 pending = list(app.state.preparing.values())
                 preloads = [task for _, task in app.state.preloading.values()]
-                for task in pending + preloads:
+                warms = list(app.state.warm_tasks)
+                for task in pending + preloads + warms:
                     task.cancel()
-                await asyncio.gather(*(pending + preloads), return_exceptions=True)
+                await asyncio.gather(*(pending + preloads + warms), return_exceptions=True)
                 if app.state.catalog:
                     app.state.catalog.close()
 
@@ -189,7 +206,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         if path.startswith(("/api/v1/", "/hls_h264/")) and not path.startswith("/api/v1/catalog"):
             response.headers["Cache-Control"] = "private, no-store"
         return response
-    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
+    app.add_middleware(MediaSafeGZipMiddleware, minimum_size=1024, compresslevel=4)
     browser_origins = [value.strip() for value in os.getenv("XSTREAM_BROWSER_ORIGINS", "").split(",") if value.strip()]
     if browser_origins:
         app.add_middleware(
