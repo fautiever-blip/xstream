@@ -7,8 +7,8 @@ android {
         applicationId 'com.ogcorps.xstream.tv'
         minSdk 24
         targetSdk 35
-        versionCode 7
-        versionName '0.7'
+        versionCode 8
+        versionName '0.7.1'
     }
     sourceSets.main.assets.srcDirs += ['../roku/images', '../roku/fonts']
     compileOptions {
@@ -19,5 +19,6 @@ android {
 dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.6.1'
     implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.6.1'
     implementation 'androidx.media3:media3-ui:1.6.1'
 }

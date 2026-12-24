@@ -355,7 +355,7 @@ async def vod(
     request: Request,
     q: str = "",
     type: str = "all",
-    sort: str = "name",
+    sort: str = "recent",
     limit: int = 100,
     offset: int = 0,
     genre: str | None = None,

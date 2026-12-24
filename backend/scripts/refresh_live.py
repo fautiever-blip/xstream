@@ -120,11 +120,26 @@ def main() -> None:
         print("ABORTO: 0 canales; no se toca el archivo", flush=True)
         sys.exit(1)
 
+    from scripts.refresh_catalog import choose_live_image_host, normalize_posters, rewrite_poster_url  # noqa: E402
+
+    cdn_host = choose_live_image_host()
+    normalized = []
+    for ch in chans:
+        fixed_ch, _ = normalize_posters(ch, cdn_host, None)
+        for field in ("icon", "logo"):
+            if isinstance(fixed_ch.get(field), str) and fixed_ch[field]:
+                fixed_ch[field] = rewrite_poster_url(fixed_ch[field], cdn_host, None)
+        normalized.append(fixed_ch)
+
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(chans, f, ensure_ascii=False)
+        json.dump(normalized, f, ensure_ascii=False)
+    try:
+        os.chmod(tmp, 0o644)
+    except OSError:
+        pass
     os.replace(tmp, path)
-    print("escrito:", path, flush=True)
+    print("escrito:", path, "con CDN:", cdn_host, flush=True)
 
 
 if __name__ == "__main__":

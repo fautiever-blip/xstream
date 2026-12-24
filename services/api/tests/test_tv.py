@@ -94,3 +94,30 @@ class TvContract(TestCase):
                         if visited != ids:
                             failures[page] = sorted(ids - visited)
                     self.assertFalse(failures)
+
+    def test_poster_normalization_and_recent_series_grid(self):
+        from xstream.tv import _IMAGE_CDN_HOST, _with_art, art
+
+        broken = {
+            "contentId": "x1",
+            "name": "Con poster caído",
+            "posterList": [{"fileType": "icon", "fileUrl": "http://dio3ka.lpsyujwj.xyz/public/images/a.jpg"}],
+        }
+        empty = {"contentId": "x2", "name": "Sin poster", "posterList": []}
+        self.assertEqual(art(broken), f"https://{_IMAGE_CDN_HOST}/public/images/a.jpg")
+        self.assertEqual(_with_art([empty, broken]), [broken])
+        self.assertEqual(_with_art([empty]), [empty])
+
+        with TemporaryDirectory() as d:
+            with TestClient(create_app(Path(d) / "empty", Path(d) / "state")) as client:
+                app = client.app.state
+                calls = []
+
+                class TrackingCatalog(CatalogFixture):
+                    def search(self, q, kind, sort, limit, offset, *unused):
+                        calls.append((kind, sort))
+                        return super().search(q, kind, sort, limit, offset, *unused)
+
+                app.catalog = TrackingCatalog()
+                Screen(app, View(page="0501", section="0204"), None, {"items": [], "total": 0}).draw()
+                self.assertEqual(calls[-1], ("teleplay", "recent"))

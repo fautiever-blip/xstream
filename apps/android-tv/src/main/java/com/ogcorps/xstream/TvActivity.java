@@ -11,31 +11,36 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
+import android.util.Log;
 import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
 import androidx.media3.common.*;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.ui.PlayerView;
 import java.io.*;
-import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
+import okhttp3.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 @UnstableApi
 public final class TvActivity extends Activity {
   static final String HOST = "https://ogcorps.com";
+  static final String TAG = "XstreamTV";
+  static final MediaType JSON_MEDIA = MediaType.get("application/json; charset=utf-8");
   final Handler ui = new Handler(Looper.getMainLooper());
   final ExecutorService io = Executors.newFixedThreadPool(3);
-  final ThreadPoolExecutor pictures = (ThreadPoolExecutor) Executors.newFixedThreadPool(5);
+  final ThreadPoolExecutor pictures = (ThreadPoolExecutor) Executors.newFixedThreadPool(8);
+  OkHttpClient apiHttp, slowApiHttp, imgHttp, mediaHttp;
+  Cache httpCache;
   final LruCache<String, Bitmap> cache =
       new LruCache<String, Bitmap>(20 * 1024 * 1024) {
         protected int sizeOf(String k, Bitmap b) {
@@ -141,9 +146,34 @@ public final class TvActivity extends Activity {
     return false;
   }
 
+  void initHttp() {
+    if (apiHttp != null) return;
+    Dispatcher dispatcher = new Dispatcher();
+    dispatcher.setMaxRequests(32);
+    dispatcher.setMaxRequestsPerHost(16);
+    ConnectionPool pool = new ConnectionPool(8, 5, TimeUnit.MINUTES);
+    httpCache = new Cache(new File(getCacheDir(), "http-cache"), 48L * 1024L * 1024L);
+    OkHttpClient base =
+        new OkHttpClient.Builder()
+            .connectionPool(pool)
+            .dispatcher(dispatcher)
+            .protocols(Arrays.asList(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(22, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build();
+    apiHttp = base.newBuilder().followRedirects(false).followSslRedirects(false).build();
+    slowApiHttp =
+        apiHttp.newBuilder().readTimeout(98, TimeUnit.SECONDS).callTimeout(105, TimeUnit.SECONDS).build();
+    imgHttp = base.newBuilder().cache(httpCache).readTimeout(15, TimeUnit.SECONDS).build();
+    mediaHttp = base.newBuilder().readTimeout(15, TimeUnit.SECONDS).build();
+  }
+
   @Override
   public void onCreate(Bundle saved) {
     super.onCreate(saved);
+    initHttp();
     hevcSupported = detectHevc();
     token = DeviceSession.read(this);
     getWindow().getDecorView().setSystemUiVisibility(5894);
@@ -260,37 +290,60 @@ public final class TvActivity extends Activity {
     int epoch = generation;
     pictures.execute(
         () -> {
-          HttpURLConnection con = null;
           try {
-            if (remote) {
-              con =
-                  (HttpURLConnection)
-                      new URL(src.startsWith("/") ? HOST + src : src).openConnection();
-              con.setConnectTimeout(6000);
-              con.setReadTimeout(10000);
+            byte[] bytes = null;
+            if (!remote) {
+              try (InputStream in = getAssets().open(src + ".png")) {
+                bytes = read(in, 10000000);
+              }
+            } else {
+              String url = src.startsWith("/") ? HOST + src : src;
+              for (int attempt = 0; attempt < 2 && bytes == null; attempt++) {
+                Request req = new Request.Builder().url(url).build();
+                try (Response resp = imgHttp.newCall(req).execute()) {
+                  if (!resp.isSuccessful() || resp.body() == null) {
+                    if (attempt == 0 && resp.code() >= 500) continue;
+                    Log.w(TAG, "img http " + resp.code() + " url=" + url);
+                    return;
+                  }
+                  try (InputStream in = resp.body().byteStream()) {
+                    bytes = read(in, 10000000);
+                  }
+                } catch (IOException ioe) {
+                  if (attempt == 1) {
+                    Log.w(TAG, "img io fail url=" + url + ": " + ioe.getMessage());
+                    return;
+                  }
+                }
+              }
             }
-            try (InputStream in = remote ? con.getInputStream() : getAssets().open(src + ".png")) {
-              byte[] bytes = read(in, 10000000);
-              BitmapFactory.Options opt = new BitmapFactory.Options();
-              opt.inJustDecodeBounds = true;
-              BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opt);
-              opt.inJustDecodeBounds = false;
-              opt.inSampleSize = 1;
-              while (opt.outWidth / opt.inSampleSize > w * 2
-                  || opt.outHeight / opt.inSampleSize > Math.max(256, h * 3)) opt.inSampleSize *= 2;
-              Bitmap result = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opt);
-              if (result == null) return;
-              if (!src.contains("qr.png")) cache.put(key, result);
-              ui.post(
-                  () -> {
-                    if (epoch == generation && !isDestroyed()) v.setImageBitmap(result);
-                  });
+            if (bytes == null) return;
+            Bitmap result = decodeBitmap(bytes, w, h);
+            if (result == null) {
+              Log.w(TAG, "img decode null len=" + bytes.length + " src=" + src);
+              return;
             }
-          } catch (Exception ignored) {
-          } finally {
-            if (con != null) con.disconnect();
+            if (!src.contains("qr.png")) cache.put(key, result);
+            ui.post(
+                () -> {
+                  if (epoch == generation && !isDestroyed()) v.setImageBitmap(result);
+                });
+          } catch (Exception e) {
+            Log.w(TAG, "img err src=" + src + ": " + e.getMessage());
           }
         });
+  }
+
+  static Bitmap decodeBitmap(byte[] bytes, int w, int h) {
+    BitmapFactory.Options opt = new BitmapFactory.Options();
+    opt.inJustDecodeBounds = true;
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opt);
+    if (opt.outWidth <= 0 || opt.outHeight <= 0) return null;
+    opt.inJustDecodeBounds = false;
+    opt.inSampleSize = 1;
+    while (opt.outWidth / opt.inSampleSize > w * 2
+        || opt.outHeight / opt.inSampleSize > Math.max(256, h * 3)) opt.inSampleSize *= 2;
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opt);
   }
 
   static byte[] read(InputStream input, int max) throws IOException {
@@ -308,32 +361,26 @@ public final class TvActivity extends Activity {
     final String secret = token;
     io.execute(
         () -> {
-          HttpURLConnection c = null;
           JSONObject result;
           try {
-            c = (HttpURLConnection) new URL(HOST + "/api/v1/" + path).openConnection();
-            c.setInstanceFollowRedirects(false);
-            c.setRequestMethod("POST");
-            c.setConnectTimeout(11000);
-            c.setReadTimeout(path.contains("playback/") ? 98000 : 22000);
-            c.setRequestProperty("Content-Type", "application/json");
-            if (!secret.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + secret);
-            c.setDoOutput(true);
-            try (OutputStream os = c.getOutputStream()) {
-              os.write(data.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            int status = c.getResponseCode();
-            try (InputStream input = status >= 400 ? c.getErrorStream() : c.getInputStream()) {
+            Request.Builder rb =
+                new Request.Builder()
+                    .url(HOST + "/api/v1/" + path)
+                    .post(RequestBody.create(data.toString().getBytes(StandardCharsets.UTF_8), JSON_MEDIA));
+            if (!secret.isEmpty()) rb.header("Authorization", "Bearer " + secret);
+            OkHttpClient client = path.contains("playback/") ? slowApiHttp : apiHttp;
+            try (Response resp = client.newCall(rb.build()).execute()) {
+              int status = resp.code();
+              ResponseBody body = resp.body();
               result =
-                  status == 204 || input == null
+                  status == 204 || body == null
                       ? obj()
-                      : new JSONObject(new String(read(input, 1500000), StandardCharsets.UTF_8));
+                      : new JSONObject(
+                          new String(read(body.byteStream(), 1500000), StandardCharsets.UTF_8));
               put(result, "_status", status);
             }
           } catch (Exception e) {
             result = obj("_status", 0, "detail", "No se pudo conectar con Xstream");
-          } finally {
-            if (c != null) c.disconnect();
           }
           JSONObject answer = result;
           ui.post(
@@ -513,14 +560,29 @@ public final class TvActivity extends Activity {
     ui.removeCallbacks(firePreload);
     if (token.isEmpty() || control == null) return;
     JSONObject act = control.optJSONObject("action");
-    if (act == null || !"play".equals(act.optString("op"))) return;
-    String item = act.optString("item");
+    if (act == null) return;
+    String op = act.optString("op");
+    String item = "";
+    String kind = "vod";
+    int ep = 1;
+    if ("play".equals(op)) {
+      item = act.optString("item");
+      String stream = act.optString("stream");
+      if (!stream.isEmpty()) kind = stream;
+      ep = Math.max(1, act.optInt("episode", 1));
+    } else if ("go".equals(op)) {
+      JSONObject dest = act.optJSONObject("state");
+      if (dest == null) return;
+      String pageId = dest.optString("page");
+      if (!"0401".equals(pageId) && !"0502".equals(pageId)) return;
+      item = dest.optString("item");
+      ep = Math.max(1, dest.optInt("episode", 1));
+    } else {
+      return;
+    }
     if (item.isEmpty()) return;
-    String stream = act.optString("stream");
-    String kind = stream.isEmpty() ? "vod" : stream;
-    int ep = act.optInt("episode", 1);
     pendingPreload = obj("kind", kind, "item", item, "episode", ep, "access", privateAccess, "hevc", hevcSupported);
-    ui.postDelayed(firePreload, 300);
+    ui.postDelayed(firePreload, 200);
   }
 
   void navigate(JSONObject next, String op) {
@@ -927,10 +989,8 @@ public final class TvActivity extends Activity {
           if (player != null) release();
           playing = action;
           video.setUseController(!action.optBoolean("guide"));
-          DefaultHttpDataSource.Factory http =
-              new DefaultHttpDataSource.Factory()
-                  .setConnectTimeoutMs(8000)
-                  .setReadTimeoutMs(15000)
+          OkHttpDataSource.Factory http =
+              new OkHttpDataSource.Factory(mediaHttp)
                   .setDefaultRequestProperties(
                       Collections.singletonMap("Authorization", "Bearer " + token));
           DefaultLoadControl loadControl =
@@ -1171,6 +1231,16 @@ public final class TvActivity extends Activity {
     release();
     io.shutdownNow();
     pictures.shutdownNow();
+    if (apiHttp != null) {
+      apiHttp.dispatcher().executorService().shutdownNow();
+      apiHttp.connectionPool().evictAll();
+    }
+    if (httpCache != null) {
+      try {
+        httpCache.close();
+      } catch (IOException ignored) {
+      }
+    }
     super.onDestroy();
   }
 }

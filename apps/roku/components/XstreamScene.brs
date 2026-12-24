@@ -420,12 +420,23 @@ sub schedulePreload(b)
     m.preloadTimer.control = "stop"
     if m.key = "" or b = invalid or b.action = invalid then return
     act = b.action
-    if act.op <> "play" or text(act.item) = "" then return
     kind = "vod"
-    if text(act.stream) <> "" then kind = text(act.stream)
+    item = ""
     ep = 1
-    if act.episode <> invalid then ep = int(act.episode)
-    m.pendingPreload = {kind: kind, item: text(act.item), episode: ep, access: m.privateAccess, hevc: m.supportsHevc}
+    if act.op = "play"
+        item = text(act.item)
+        if text(act.stream) <> "" then kind = text(act.stream)
+        if act.episode <> invalid then ep = int(act.episode)
+    else if act.op = "go" and act.state <> invalid
+        pg = text(act.state.page)
+        if pg <> "0401" and pg <> "0502" then return
+        item = text(act.state.item)
+        if act.state.episode <> invalid then ep = int(act.state.episode)
+    else
+        return
+    end if
+    if item = "" then return
+    m.pendingPreload = {kind: kind, item: item, episode: ep, access: m.privateAccess, hevc: m.supportsHevc}
     m.preloadTimer.control = "start"
 end sub
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily Xstream VOD catalog & poster refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/xstream
+Environment=XSTREAM_DATA_DIR=/opt/xstream/data
+Environment=XSTREAM_CATALOG_DB=/opt/xstream/data/catalog.db
+Environment=XSTREAM_LIVE_JSON=/opt/xstream/data/live_channels.json
+ExecStart=/opt/xstream/venv/bin/python /opt/xstream/scripts/refresh_catalog.py --with-live --pages 6
+ExecStartPost=/bin/systemctl restart xstream.service xstream-platform-api-v04.service
+TimeoutStartSec=900

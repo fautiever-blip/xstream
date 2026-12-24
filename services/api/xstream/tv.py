@@ -206,13 +206,53 @@ def share(plan: str = ""):
     return Response(buf.getvalue(), media_type="image/png")
 
 
+from urllib.parse import urlparse, urlunparse
+
+
+_IMAGE_CDN_HOST = os.getenv("XSTREAM_IMAGE_CDN_HOST", "cftpbe.39114gi1.com")
+_DEAD_IMAGE_HOSTS = frozenset({
+    "dio3ka.lpsyujwj.xyz",
+    "jhxdvb.o8za4kpx.xyz",
+    "sqacjy.s5lm5aydc.xyz",
+    "hbyyqx.qtg20rybb.xyz",
+    "sekrdq.x81niayvk.xyz",
+    "fdfkds.ywmn7882.xyz",
+    "ijvnso.zwg6105rs.us",
+    "opqrstuv.c45n23v72.com",
+    "xwzhnb.rcmjloxuz.com",
+    "yzabcdef.3rj3dvc2b.com",
+    "udskgr.zzux45id.xyz",
+})
+
+
+def normalize_poster_url(url: str) -> str:
+    if not isinstance(url, str):
+        return ""
+    clean = url.strip()
+    if not clean:
+        return ""
+    parsed = urlparse(clean)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    if "/public/images/" in parsed.path and parsed.netloc.lower() in _DEAD_IMAGE_HOSTS:
+        return urlunparse(("https", _IMAGE_CDN_HOST, parsed.path, "", parsed.query, ""))
+    if parsed.scheme == "http":
+        return urlunparse(("https", parsed.netloc, parsed.path, "", parsed.query, ""))
+    return clean
+
+
 def art(item, wide=False):
     for kind in ("stage", "poster", "icon") if wide else ("icon", "poster", "stage"):
         for p in item.get("posterList") or []:
-            url = p.get("fileUrl") or ""
+            url = normalize_poster_url(p.get("fileUrl") or "")
             if p.get("fileType") == kind and url.startswith("https://"):
                 return url
     return ""
+
+
+def _with_art(items):
+    good = [a for a in items if art(a)]
+    return good if good else items
 
 
 def go(page, op="go", **kw):
@@ -377,7 +417,7 @@ class Screen:
             return [], 0
         kind = {"0203": "movie", "0204": "teleplay", "0501": "teleplay"}.get(page, "all")
         genre = {"0206": "Animation", "0205": "Family"}.get(page)
-        sort = "score" if page in ("0207", "0501") else "recent"
+        sort = "score" if page == "0207" else "recent"
         args = (q, kind, sort, limit, offset, genre, None, self.hidden)
         return (self.cat.search if q else self.app.catalog_page)(*args)
 
@@ -421,7 +461,8 @@ class Screen:
         self.tools()
         if p == "0201":
             return self.guide()
-        items, total = self.listing(p)
+        items, total = self.listing(p, 18 if p == "0207" else 13)
+        items = _with_art(items)[:13]
         special = p in ("0205", "0207")
         for i, a in enumerate(items):
             if special and i < 3:
@@ -498,7 +539,8 @@ class Screen:
     def grid(self):
         page = {"0601": "0205", "0602": "0206", "0603": "0207"}.get(self.page, self.s.section)
         self.image(132, 91, 240, 61, "logo")
-        items, total = self.listing(page, 14, self.s.offset)
+        items, total = self.listing(page, 20 if page == "0603" else 14, self.s.offset)
+        items = _with_art(items)[:14]
         self.title(438, 98, 798, next((n for n, _, p in MENU if p == page), "Explorar"))
         for i, a in enumerate(items):
             self.card("grid" + str(i), 192 + (i % 7) * 222, 213 + (i // 7) * 382, 204, 306, a)
@@ -722,8 +764,9 @@ class Screen:
             self.shift = 216
         y = 855 if self.series else 627
         self.title(192, y, 993, "Quizás te guste")
-        recs, _ = self.listing("0204" if self.series else "0203", 8)
-        for i, b in enumerate([b for b in recs if b["contentId"] != self.s.item][:7]):
+        recs, _ = self.listing("0204" if self.series else "0203", 10)
+        recs = [b for b in _with_art(recs) if b["contentId"] != self.s.item]
+        for i, b in enumerate(recs[:7]):
             x = 192 + i * 213
             self.card(
                 "rec" + str(i),
