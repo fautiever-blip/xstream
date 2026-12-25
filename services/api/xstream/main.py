@@ -31,7 +31,7 @@ from .store import Store
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from .packed import build, pack, packed_json
-from . import library, tv_media
+from . import library, thumbs, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -125,10 +125,10 @@ class BodyLimit:
 
 
 class MediaSafeGZipMiddleware(GZipMiddleware):
-    """Apply GZip only to non-TS responses so video/mp2t segments never stall on CPU compression."""
+    """Skip video/mp2t segments and JPEG thumbnails: they are already compressed and only cost CPU."""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope.get("path", "").endswith(".ts"):
+        if scope["type"] == "http" and scope.get("path", "").endswith((".ts", ".jpg")):
             await self.app(scope, receive, send)
             return
         await super().__call__(scope, receive, send)
@@ -149,7 +149,7 @@ class PrivateData:
             if origin and origin != allowed and origin not in self.browser_origins:
                 return await JSONResponse({"detail": "Origen no autorizado"}, status_code=403)(scope, receive, send)
         path = scope["path"]
-        if not path.startswith(("/api/v1/", "/hls_h264/")) or path.startswith("/api/v1/catalog"):
+        if not path.startswith(("/api/v1/", "/hls_h264/")) or path.startswith(("/api/v1/catalog", thumbs.PREFIX)):
             return await self.app(scope, receive, send)
 
         async def send_private(message):
@@ -179,7 +179,9 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.inflight_media = {}
         app.state.audio_tracks = OrderedDict()
         app.state.remux = asyncio.Semaphore(6)
-        app.state.store = Store(state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite"))
+        state_path = state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite")
+        app.state.store = Store(state_path)
+        app.state.thumbs = thumbs.open_thumbs(state_path)
         setup_accounts(app.state.store)
         setup_media(app.state.store)
         with app.state.store.db() as conn:
@@ -253,6 +255,7 @@ def create_app(db=CATALOG_DB, state_db=None):
                 if app.state.catalog:
                     app.state.catalog.close()
                 app.state.store.close()
+                await run_in_threadpool(app.state.thumbs.close)
 
     app = FastAPI(title="Xstream", version="1.0.0", lifespan=lifespan)
 
@@ -262,6 +265,7 @@ def create_app(db=CATALOG_DB, state_db=None):
     app.include_router(tv_router)
     app.include_router(tv_media.router)
     app.include_router(library.router)
+    app.include_router(thumbs.router)
 
     browser_origins = [value.strip() for value in os.getenv("XSTREAM_BROWSER_ORIGINS", "").split(",") if value.strip()]
     app.add_middleware(PrivateData, browser_origins=browser_origins)

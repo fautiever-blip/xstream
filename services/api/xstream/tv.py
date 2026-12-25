@@ -276,6 +276,7 @@ class Screen:
         self.focus = ""
         self.shift = 0
         self.cat = app.catalog
+        self.thumbs = getattr(app, "thumbs", None)
         self.prefs = "000000"
         self.pin = False
         self.resume = 0
@@ -318,6 +319,10 @@ class Screen:
     def image(self, x, y, w, h, src):
         if src:
             self.nodes.append(["image", x, y, w, h, src])
+
+    def picture(self, x, y, w, h, src):
+        """Arte del catálogo, en miniatura si ya está hecha."""
+        self.image(x, y, w, h, self.thumbs.url(src, w, h) if self.thumbs else src)
 
     def label(self, x, y, w, h, value, size=27, color=WHITE, font="DMSans-Medium", align="left"):
         self.nodes.append(["label", x, y, w, h, str(value or ""), size, color, font, align])
@@ -423,7 +428,7 @@ class Screen:
 
     def card(self, k, x, y, w, h, a, mode="", **edges):
         self.rect(x, y, w, h, SURFACE)
-        self.image(x, y, w, h, art(a, bool(mode)))
+        self.picture(x, y, w, h, art(a, bool(mode)))
         name = a.get("name", "")
         if mode:
             hero = mode == "hero"
@@ -713,7 +718,7 @@ class Screen:
             down="play",
             right="preview",
         )
-        self.image(960, 96, 768, 432, art(a, True))
+        self.picture(960, 96, 768, 432, art(a, True))
         self.image(1488, 120, 216, 55, "logo")
         self.hit("preview", 960, 96, 768, 432, self.state("0402"), left="more", down="res")
         saved = self.user and self.s.item in library.saved(self.app.store, self.user["user_id"])
@@ -795,7 +800,7 @@ class Screen:
             self.button("close", 348, 795, 282, 78, "Cerrar", BACK, "x")
         elif p == "0402":
             self.modal(a["name"], 318, 120, 1284, 840)
-            self.image(366, 222, 1188, 612, art(a, True))
+            self.picture(366, 222, 1188, 612, art(a, True))
             self.button("close", 366, 855, 492, 75, "Cerrar vista previa", BACK)
         elif p == "0503":
             self.modal("Elegir episodios", 450, 204, 1020, 675)

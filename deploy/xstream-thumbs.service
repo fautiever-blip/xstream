@@ -1,0 +1,25 @@
+[Unit]
+Description=Xstream TV thumbnails for new catalog titles
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=xstream-platform
+Group=xstream-platform
+WorkingDirectory=/opt/xstream-platform/v04/services/api
+EnvironmentFile=/etc/xstream-platform/platform.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/xstream-platform/venv-v04/bin/python -m xstream.thumbs
+# Solo usa la CPU y el disco que deja libres la reproducción.
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+MemoryHigh=512M
+TimeoutStartSec=3h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xstream-platform
+UMask=0077

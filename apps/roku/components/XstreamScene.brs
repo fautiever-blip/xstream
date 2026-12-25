@@ -79,6 +79,12 @@ function image(parent, uri, x, y, w, h, mode = "scaleToZoom") as Object
     node.width = w
     node.height = h
     node.loadDisplayMode = mode
+    ' La TV reserva unos 50 MB para texturas y un arte de 1920x1080 ocupa 8 MB sin reducir.
+    ' Las medidas van antes de uri. Los recursos pkg:/ ya son pequeños y no las necesitan.
+    if left(uri,4) = "http"
+        node.loadWidth = w
+        node.loadHeight = h
+    end if
     node.uri = uri
     return node
 end function
