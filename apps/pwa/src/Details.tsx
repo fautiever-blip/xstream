@@ -40,6 +40,8 @@ type Track = {
   label?: string
   enabled?: boolean
 }
+// Cada cuánto llega la posición a la cuenta. También se guarda al pausar, ocultar o cerrar.
+const SAVE_SECONDS = 20
 type Native = HTMLVideoElement & { audioTracks?: ArrayLike<Track> }
 const label = (track: Track, i: number) =>
   track.label ||
@@ -202,8 +204,14 @@ function Player({ v, episode }: { v: Item; episode: number }) {
         updated: Date.now(),
       })
     }
+    function hidden() {
+      // En el móvil es el último aviso seguro: al cerrar la app desde segundo plano no hay pagehide.
+      if (document.hidden) store()
+    }
     function progress() {
-      if (Math.abs(el.currentTime - last) > 6) store()
+      // Si la señal falla se continúa desde aquí, no desde el último guardado.
+      if (started && !el.seeking && el.currentTime >= 2) resume.current = el.currentTime
+      if (Math.abs(el.currentTime - last) > SAVE_SECONDS) store()
       if (
         !nextPreloaded &&
         series(v) &&
@@ -226,6 +234,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
     el.addEventListener('timeupdate', progress)
     el.addEventListener('pause', store)
     window.addEventListener('pagehide', store)
+    document.addEventListener('visibilitychange', hidden)
     async function start() {
       watch.request()
       try {
@@ -257,6 +266,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       watch.stop()
       ac.abort()
       window.removeEventListener('pagehide', store)
+      document.removeEventListener('visibilitychange', hidden)
       el.removeEventListener('error', failed)
       el.removeEventListener('loadedmetadata', ready)
       el.removeEventListener('playing', recordFirstFrame)
