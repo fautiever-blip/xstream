@@ -133,6 +133,8 @@ La instalación en iPhone se realiza desde Compartir y Añadir a pantalla de ini
 | Solicitud en curso | Doce tarjetas de carga o X animada en la ficha y el reproductor. |
 | Sin resultados | Orientación para cambiar criterios y limpiar filtros. Si quedan páginas, opción de cargar más. |
 | Error de red o tiempo agotado | Mensaje de conexión y reintento. Se conservan los elementos visibles o la selección local si procede. Espera de catálogo de 14 s. |
+| Copia guardada sin actualizar | Inicio, catálogo, guía de TV y ficha muestran lo último cargado con un aviso. Reintentar espera al servidor y conserva la copia si vuelve a fallar. |
+| Progreso sin guardar | Un solo aviso al segundo envío fallido seguido. No se repite hasta que el progreso vuelva a guardarse. |
 | 404 | Disponibilidad del título y reintento. Los carteles tienen sustitución independiente. |
 | 500 al reproducir | Aviso de sesión fallida y acción para renovar. El cambio a 720p está disponible cuando falla Full HD. |
 | 502 o error HLS fatal | Aviso de señal interrumpida y reintento con force=1. El cliente no muestra direcciones firmadas ni errores internos. |

@@ -1,4 +1,5 @@
 // Cliente tipado contra el backend (API v2). Ver backend/API_SPEC.md.
+import { swr, type Cached } from './swr'
 export type Art = { fileType: string; fileUrl: string; cached?: string }
 
 export type Item = {
@@ -186,51 +187,35 @@ export type GenreList = { genres: Genre[] }
 export type ActorList = { actors: Actor[] }
 export type SimilarList = { items: Item[] }
 
-// Caché en memoria (stale-while-revalidate) para el catálogo: sirve al instante
-// lo ya visto y revalida en background, de modo que «atrás» sea inmediato.
-const mem = new Map<string, { data: unknown; at: number }>()
-const FRESH_MS = 60_000
-const MEM_MAX = 200
-
-async function swr<T>(key: string, loader: () => Promise<T>): Promise<T> {
-  const hit = mem.get(key)
-  if (hit && Date.now() - hit.at < FRESH_MS) return hit.data as T
-  if (hit) {
-    loader()
-      .then((data) => mem.set(key, { data, at: Date.now() }))
-      .catch(() => {})
-    return hit.data as T
-  }
-  const data = await loader()
-  mem.set(key, { data, at: Date.now() })
-  if (mem.size > MEM_MAX) {
-    const oldest = [...mem.entries()].sort((a, b) => a[1].at - b[1].at)[0]
-    if (oldest) mem.delete(oldest[0])
-  }
-  return data
-}
-
 const versioned = import.meta.env.VITE_XSTREAM_V1 !== 'false'
 const catalogPath = versioned ? 'v1/catalog' : 'vod'
 
 export function getVod(
   params: VodParams,
   signal: AbortSignal,
+  cached?: Cached,
 ): Promise<VodList> {
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries(params))
     if (v !== undefined && v !== '') qs.set(k, String(v))
-  return swr('vod?' + qs.toString(), () =>
-    api<VodList>(catalogPath + '?' + qs.toString(), signal),
+  return swr(
+    'vod?' + qs.toString(),
+    signal,
+    () => api<VodList>(catalogPath + '?' + qs.toString(), signal),
+    cached,
   )
 }
 
 export function getVodDetail(
   contentId: string,
   signal: AbortSignal,
+  cached?: Cached,
 ): Promise<VodDetail> {
-  return swr('vod/' + contentId, () =>
-    api<VodDetail>(catalogPath + '/' + encodeURIComponent(contentId), signal),
+  return swr(
+    'vod/' + contentId,
+    signal,
+    () => api<VodDetail>(catalogPath + '/' + encodeURIComponent(contentId), signal),
+    cached,
   )
 }
 
@@ -293,14 +278,29 @@ export function preloadMedia(
 }
 
 // La guía entera cabe en una respuesta, que el servidor guarda ya comprimida.
-export function getLive(limit = 5000, signal: AbortSignal): Promise<LiveList> {
-  return swr('live:' + limit, () => api<LiveList>('live?limit=' + limit, signal))
+export function getLive(
+  limit = 5000,
+  signal: AbortSignal,
+  cached?: Cached,
+): Promise<LiveList> {
+  return swr(
+    'live:' + limit,
+    signal,
+    () => api<LiveList>('live?limit=' + limit, signal),
+    cached,
+  )
 }
 
-export function getFeatured(signal: AbortSignal): Promise<{ items: Item[] }> {
+export function getFeatured(
+  signal: AbortSignal,
+  cached?: Cached,
+): Promise<{ items: Item[] }> {
   if (!versioned) return Promise.resolve({ items: [] })
-  return swr('v1/featured', () =>
-    api<{ items: Item[] }>('v1/catalog/featured', signal),
+  return swr(
+    'v1/featured',
+    signal,
+    () => api<{ items: Item[] }>('v1/catalog/featured', signal),
+    cached,
   )
 }
 
@@ -309,7 +309,7 @@ export function getFacets(signal: AbortSignal) {
     return Promise.all([getGenres(signal), getActors(signal)]).then(
       ([genres, actors]) => ({ ...genres, ...actors }),
     )
-  return swr('v1/facets', () =>
+  return swr('v1/facets', signal, () =>
     api<GenreList & ActorList>('v1/catalog/facets', signal),
   )
 }
@@ -317,7 +317,9 @@ export function getFacets(signal: AbortSignal) {
 export function getGenres(signal: AbortSignal): Promise<GenreList> {
   return versioned
     ? getFacets(signal)
-    : swr('catalog:genres', () => api<GenreList>('catalog/genres', signal))
+    : swr('catalog:genres', signal, () =>
+        api<GenreList>('catalog/genres', signal),
+      )
 }
 
 export function getActors(
@@ -326,7 +328,7 @@ export function getActors(
 ): Promise<ActorList> {
   return versioned
     ? getFacets(signal)
-    : swr('catalog:actors', () =>
+    : swr('catalog:actors', signal, () =>
         api<ActorList>('catalog/actors?limit=' + limit, signal),
       )
 }
@@ -335,7 +337,7 @@ export function getSimilar(
   contentId: string,
   signal: AbortSignal,
 ): Promise<SimilarList> {
-  return swr('similar:' + contentId, () =>
+  return swr('similar:' + contentId, signal, () =>
     api<SimilarList>(
       'vod/' + encodeURIComponent(contentId) + '/similar',
       signal,

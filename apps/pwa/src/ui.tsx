@@ -159,6 +159,15 @@ export function Empty({
     </div>
   )
 }
+export function Notice({ children, retry }: { children: ReactNode; retry: () => void }) {
+  return (
+    <div className="notice" role="alert">
+      <Icon name="warning-circle" />
+      <span>{children}</span>
+      <button onClick={retry}>Reintentar</button>
+    </div>
+  )
+}
 /**
  * Un componente que se descarga aparte del arranque y se pinta en cuanto llega. Con lazy(), React
  * deja el cargador 300 ms como mínimo, aunque `warm` ya lo haya traído.

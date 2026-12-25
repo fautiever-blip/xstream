@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { copyOf, frames, images, reduced } from '../src/artwork.ts'
+import { swr } from '../src/swr.ts'
 import { existsSync, readFileSync } from 'node:fs'
 const brandOnly = process.argv.includes('--brand-only')
 const read = (p) => readFileSync(p, 'utf8')
@@ -54,6 +55,44 @@ assert.match(thumbs, /^VERSION = 1$/m)
 for (const [, width] of (reduced(art, 'tall') + ' ' + reduced(art, 'wide')).matchAll(/ (\d+)w/g))
   assert.match(thumbs, new RegExp(`^    "${width}": \\(${width}, `, 'm'), 'La API no guarda copias de ' + width)
 console.log(movies.length, 'películas verificadas con sus recursos de Xuper.')
+// El catálogo sirve al instante lo ya visto, pero avisa si no lo puede actualizar.
+{
+  const clock = Date.now
+  let online = true,
+    version = 1,
+    requests = 0
+  const warnings = []
+  const load = async () => {
+    requests++
+    if (!online) throw new Error('Sin conexión')
+    return version
+  }
+  const ask = async (options, signal = new AbortController().signal) => {
+    const data = await swr('título', signal, load, { onStale: (e) => warnings.push(e.message), ...options })
+    await new Promise((done) => setTimeout(done))
+    return data
+  }
+  assert.equal(await ask(), 1)
+  version = 2
+  assert.equal(await ask(), 1)
+  assert.equal(requests, 1, 'Lo reciente no se vuelve a pedir')
+  Date.now = () => clock() + 61_000
+  online = false
+  assert.equal(await ask(), 1)
+  assert.deepEqual(warnings, ['Sin conexión'], 'Una copia que no se pudo actualizar lleva aviso')
+  assert.equal(await ask({ fresh: true }), 1, 'Reintentar sin red conserva la copia')
+  assert.equal(warnings.length, 2)
+  assert.equal(await ask({}, AbortSignal.abort()), 1)
+  assert.equal(warnings.length, 2, 'Cambiar de pantalla no es un fallo')
+  online = true
+  assert.equal(await ask({ fresh: true }), 2, 'Reintentar con red trae lo nuevo')
+  version = 3
+  assert.equal(await ask({ fresh: true }), 3, 'Reintentar pregunta aunque la copia sea reciente')
+  assert.equal(warnings.length, 2)
+  online = false
+  await assert.rejects(swr('otro', new AbortController().signal, load), /Sin conexión/)
+  Date.now = clock
+}
 const icons = JSON.parse(read('src/icons.json'))
 const sprite = read('public/icons.svg')
 for (const page of ['App', 'Browse', 'Brand', 'Details', 'LivePlayer']) {

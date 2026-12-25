@@ -1,4 +1,5 @@
 import { api, getLive, base, type Channel } from './catalog'
+import type { Cached } from './swr'
 
 type Source = { url: string; name?: string; description?: string; localOnly?: boolean }
 export type Station = Channel & { url?: string; description?: string; preview: boolean }
@@ -48,9 +49,9 @@ async function sources(signal: AbortSignal): Promise<Record<string, Source>> {
     throw new Error('Configuración de señales incorrecta.')
   return config
 }
-export async function loadGuide(signal: AbortSignal) {
+export async function loadGuide(signal: AbortSignal, cached?: Cached) {
   const [live, config] = await Promise.allSettled([
-    getLive(5000, signal),
+    getLive(5000, signal, cached),
     sources(signal),
   ])
   if (signal.aborted) throw new DOMException('Cancelado', 'AbortError')

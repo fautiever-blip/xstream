@@ -303,6 +303,9 @@ export default function App() {
     [history, setHistory] = useState<Progress[]>([])
   const [message, show] = useState(''),
     timer = useRef(0)
+  // Envíos de progreso fallidos seguidos. Hay uno cada seis segundos de vídeo: un fallo suelto lo
+  // corrige el siguiente, y si se repite se avisa una sola vez hasta que vuelva a guardarse.
+  const unsaved = useRef(0)
   const main = useRef<HTMLElement>(null),
     positions = useRef(new Map<string, number>())
   function toast(s: string) {
@@ -412,6 +415,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', sync)
     }
   }, [route === 'lista'])
+  // No avisa de los fallos, lo decide quien llama: el reproductor escribe solo cada pocos segundos.
   async function writeLibrary(data: object, clear = false) {
     try {
       const r = await fetch(
@@ -425,19 +429,22 @@ export default function App() {
       )
       if (r.status === 401) {
         window.dispatchEvent(new Event('accountchange'))
-        return false
+        return 'signin'
       }
-      if (!r.ok) throw Error()
-      return true
+      return r.ok ? 'saved' : 'failed'
     } catch {
-      toast('No se pudo sincronizar tu lista.')
-      return false
+      return 'failed'
     }
   }
   async function save(v: Item) {
     const found = list.some((x) => x.contentId === v.contentId)
-    if (!(await writeLibrary({ content: v.contentId, favorite: !found }))) {
-      toast('Inicia sesión para guardar títulos en Mi lista.')
+    const result = await writeLibrary({ content: v.contentId, favorite: !found })
+    if (result !== 'saved') {
+      toast(
+        result === 'signin'
+          ? 'Inicia sesión para guardar títulos en Mi lista.'
+          : 'No se pudo sincronizar tu lista.',
+      )
       return
     }
     setList((old) =>
@@ -488,8 +495,15 @@ export default function App() {
         position: Math.round(p.time * 1000),
         duration: Math.round(p.duration * 1000),
         episode: p.episode,
+      }).then((result) => {
+        if (result === 'saved') unsaved.current = 0
+        else if (result === 'failed' && ++unsaved.current === 2)
+          toast('No se pudo guardar tu progreso.')
       })
-    else void writeLibrary({}, true)
+    else
+      void writeLibrary({}, true).then((result) => {
+        if (result === 'failed') toast('No se pudo sincronizar tu lista.')
+      })
     setHistory((old) => {
       if (!p) return []
       const rest = old.filter((x) => x.item.contentId !== p.item.contentId)

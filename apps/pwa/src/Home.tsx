@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { getFeatured } from './api'
 import { selection, title, getVod, preloadDetailsChunk, preloadMedia, type Item } from './catalog'
 import { canPlayHevc, preloadHlsEngine } from './hls'
-import { Icon, Save, Meta, Shelf, detail, play, useApp, Banner } from './ui'
+import { Icon, Notice, Save, Meta, Shelf, detail, play, useApp, Banner } from './ui'
 export const collections: Record<string, { label: string; items: typeof selection }> = {
   tendencias: {
     label: 'Tendencias ahora',
@@ -109,13 +109,20 @@ function Hero() {
 }
 function Shelves() {
   const [rows, setRows] = useState<{ label: string; items: Item[]; href: string }[]>([])
+  const [stale, setStale] = useState(''),
+    [attempt, retry] = useState(0)
   useEffect(() => {
     const ac = new AbortController()
+    const cached = {
+      fresh: attempt > 0,
+      onStale: (e: Error) => setStale(e.message + ' Mostrando el catálogo guardado.'),
+    }
+    setStale('')
     Promise.allSettled([
-      getVod({ type: 'movie', sort: 'recent', limit: 18 }, ac.signal),
-      getVod({ type: 'teleplay', sort: 'recent', limit: 18 }, ac.signal),
-      getVod({ genre: 'Animation', sort: 'recent', limit: 18 }, ac.signal),
-      getFeatured(ac.signal),
+      getVod({ type: 'movie', sort: 'recent', limit: 18 }, ac.signal, cached),
+      getVod({ type: 'teleplay', sort: 'recent', limit: 18 }, ac.signal, cached),
+      getVod({ genre: 'Animation', sort: 'recent', limit: 18 }, ac.signal, cached),
+      getFeatured(ac.signal, cached),
     ]).then(([m, s, a, f]) => {
       if (ac.signal.aborted) return
       const next: { label: string; items: Item[]; href: string }[] = []
@@ -130,9 +137,10 @@ function Shelves() {
       setRows(next)
     })
     return () => ac.abort()
-  }, [])
+  }, [attempt])
   return (
     <>
+      {stale && <Notice retry={() => retry(attempt + 1)}>{stale}</Notice>}
       {rows.map((r) => (
         <Shelf key={r.label} label={r.label} items={r.items} href={r.href} />
       ))}

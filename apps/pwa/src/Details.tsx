@@ -23,6 +23,7 @@ import {
   Shelf,
   Empty,
   Loader,
+  Notice,
   Art,
   play,
   detail,
@@ -349,7 +350,7 @@ export default function Details({
   useEffect(() => {
     const ac = new AbortController()
     fail('')
-    getVodDetail(id, ac.signal)
+    getVodDetail(id, ac.signal, { fresh: attempt > 0, onStale: (e) => fail(e.message) })
       .then((data) => {
         if (!ac.signal.aborted) set(enrich(data.item))
       })
@@ -394,6 +395,9 @@ export default function Details({
         <Icon name="arrow-left" />
         {watching ? 'Ficha del título' : 'Volver'}
       </a>
+      {error && !watching && (
+        <Notice retry={() => retry(attempt + 1)}>{error} Mostrando la ficha guardada.</Notice>
+      )}
       <div className={watching || gallery ? 'watchLayout' : undefined}>
         {watching && <Player v={v} episode={targetEp} />}
         {gallery && (

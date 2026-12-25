@@ -4,7 +4,7 @@ import { Select } from './Select'
 import { loadGuide, playableStation, stationLink, type Station } from './live'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import { getVod, genreLabel, enrich, selection, series, tags, normalize, title, type Item } from './catalog'
-import { Card, Empty, Icon, Loader, Modal, Art, later, useApp } from './ui'
+import { Card, Empty, Icon, Loader, Modal, Notice, Art, later, useApp } from './ui'
 import { collections } from './Home'
 const LivePlayer = later(
   () => import('./LivePlayer').then((m) => m.LivePlayer),
@@ -84,6 +84,7 @@ export function Browse({ route, slug }: { route: string; slug: string }) {
     [actorList, setActorList] = useState<{ name: string; count: number }[]>([])
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
+    [stale, setStale] = useState(''),
     [retry, reload] = useState(0)
   const [page, show] = useState<Page>({ items: [], total: 0 })
   const [offset, setOffset] = useState(0)
@@ -131,6 +132,8 @@ export function Browse({ route, slug }: { route: string; slug: string }) {
     const ac = new AbortController()
     setBusy(true)
     setError('')
+    // «Cargar más» no renueva las páginas anteriores: si eran una copia guardada, lo siguen siendo.
+    if (!offset) setStale('')
     const id = setTimeout(
       async () => {
         try {
@@ -145,6 +148,10 @@ export function Browse({ route, slug }: { route: string; slug: string }) {
               actor: actor || undefined,
             },
             ac.signal,
+            {
+              fresh: retry > 0,
+              onStale: (e) => setStale(e.message + ' Mostrando el catálogo guardado.'),
+            },
           )
           if (!Array.isArray(res.items)) throw new Error('Respuesta de catálogo incompleta.')
           if (!ac.signal.aborted)
@@ -248,13 +255,19 @@ export function Browse({ route, slug }: { route: string; slug: string }) {
             )}
           </div>
           {error && (
-            <div className="notice" role="alert">
-              <Icon name="warning-circle" />
-              <span>
-                {error} {items.length > 0 && !page.items.length ? 'Mostrando la selección local.' : ''}
-              </span>
-              <button onClick={() => reload(retry + 1)}>Reintentar</button>
-            </div>
+            <Notice retry={() => reload(retry + 1)}>
+              {error} {items.length > 0 && !page.items.length ? 'Mostrando la selección local.' : ''}
+            </Notice>
+          )}
+          {stale && !error && (
+            <Notice
+              retry={() => {
+                setOffset(0)
+                reload(retry + 1)
+              }}
+            >
+              {stale}
+            </Notice>
           )}
           {!!items.length && <Grid items={items} />}
           {busy && <Skeleton />}
@@ -319,13 +332,17 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
   }, [channelId])
   useEffect(() => {
     const ac = new AbortController()
+    let stale = ''
     fail('')
     loading(true)
-    loadGuide(ac.signal)
+    loadGuide(ac.signal, {
+      fresh: attempt > 0,
+      onStale: (e) => fail((stale = e.message + ' Mostrando la guía guardada.')),
+    })
       .then((guide) => {
         if (!ac.signal.aborted) {
           setChannels(guide.stations)
-          fail(guide.warning)
+          fail(stale || guide.warning)
         }
       })
       .catch((e) => {
@@ -368,13 +385,7 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
   )
   return (
     <div className="wrap page live">
-      {error && (
-        <div className="notice" role="alert">
-          <Icon name="warning-circle" />
-          <span>{error}</span>
-          <button onClick={() => retry(attempt + 1)}>Reintentar</button>
-        </div>
-      )}
+      {error && <Notice retry={() => retry(attempt + 1)}>{error}</Notice>}
       {current && <LivePlayer station={current} stations={playable} />}
       {!current && channelId && !favoritesOnly && !busy && !error && (
         <div className="notice">
