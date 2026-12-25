@@ -113,29 +113,75 @@ def decrypt_blob(wire: str) -> str:
     return pt.decode("utf-8")
 
 
-def load_seeds(force: bool = False) -> list:
-    now = time.time()
-    if not force and os.path.exists(SEEDS_FILE):
-        try:
-            with open(SEEDS_FILE, encoding="utf-8") as f:
-                o = json.load(f)
-            fresh = [s for s in o.get("seeds", []) if int(s.get("exp", 0)) > now + 60]
-            if now - o.get("fetchedAt", 0) < 1800 and len(fresh) >= 5:
-                return fresh
-        except Exception:
-            pass
+SEEDS_MAX_AGE = 1800
+_seeds_keeper: threading.Thread | None = None
+
+
+def _saved_seeds(now: float) -> tuple[float, list]:
+    """Fecha de descarga y semillas guardadas que aún no caducan."""
     try:
-        r = _PORTAL.open(SEED_URL, timeout=20)
+        with open(SEEDS_FILE, encoding="utf-8") as f:
+            o = json.load(f)
+        return float(o.get("fetchedAt", 0)), [s for s in o.get("seeds", []) if int(s.get("exp", 0)) > now + 60]
+    except Exception:
+        return 0.0, []
+
+
+def _fetch_seeds() -> list:
+    now = time.time()
+    with _PORTAL.open(SEED_URL, timeout=20) as r:
         o = json.loads(r.read().decode("utf-8"))
-        seeds = [s for s in o.get("seeds", []) if int(s.get("exp", 0)) > now + 60]
-        with open(SEEDS_FILE, "w", encoding="utf-8") as f:
+    seeds = [s for s in o.get("seeds", []) if int(s.get("exp", 0)) > now + 60]
+    if seeds:
+        # Otros hilos leen este archivo: nunca deben verlo a medias.
+        tmp = f"{SEEDS_FILE}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"fetchedAt": now, "seeds": seeds}, f)
-        return seeds
+        os.replace(tmp, SEEDS_FILE)
+    return seeds
+
+
+def load_seeds(force: bool = False) -> list:
+    if not force:
+        now = time.time()
+        fetched, fresh = _saved_seeds(now)
+        # Con el refresco en marcha basta con que no caduquen: nadie espera a la descarga.
+        kept = _seeds_keeper is not None and _seeds_keeper.is_alive()
+        if len(fresh) >= 5 and (kept or now - fetched < SEEDS_MAX_AGE):
+            return fresh
+    try:
+        return _fetch_seeds()
     except Exception:
         if os.path.exists(SEEDS_FILE):
+            now = time.time()
             with open(SEEDS_FILE, encoding="utf-8") as f:
                 return [s for s in json.load(f).get("seeds", []) if int(s.get("exp", 0)) > now]
         raise
+
+
+def keep_seeds_fresh(every: float = 1500.0, retry: float = 60.0) -> threading.Event:
+    """Renueva las semillas en un hilo aparte hasta que se active el evento devuelto."""
+    global _seeds_keeper
+    stop = threading.Event()
+
+    def run():
+        delay = retry
+        while True:
+            wait = _saved_seeds(time.time())[0] + every - time.time()
+            if wait <= 0:
+                try:
+                    if not _fetch_seeds():
+                        raise RuntimeError("lista vacía")
+                    wait, delay = every, retry
+                except Exception as e:  # noqa: BLE001 - se usan las guardadas y se reintenta
+                    print(f"[seeds] no se pudieron renovar: {str(e)[:120]}", flush=True)
+                    wait, delay = delay, min(delay * 2, 900.0)
+            if stop.wait(wait):
+                return
+
+    _seeds_keeper = threading.Thread(target=run, name="xst-seeds", daemon=True)
+    _seeds_keeper.start()
+    return stop
 
 
 class Session:

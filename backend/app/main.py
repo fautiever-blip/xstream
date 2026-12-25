@@ -198,7 +198,9 @@ async def lifespan(app: FastAPI):
     get_store()
     serve_probes(get_media())
     get_player()  # recorre la caché de disco antes de aceptar peticiones
+    seeds = portal.keep_seeds_fresh()
     yield
+    seeds.set()
     if _player is not None:
         _player.shutdown()
     if _media is not None:

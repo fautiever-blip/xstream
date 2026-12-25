@@ -193,7 +193,7 @@ class Probes(unittest.IsolatedAsyncioTestCase):
 
     async def test_server_start_connects_the_probes(self):
         for context in (
-            patch.object(main.config, "ensure_dirs"), patch.object(main.portal, "configure"),
+            patch.object(main.config, "ensure_dirs"), patch.object(main.portal, "configure"), patch.object(main.portal, "keep_seeds_fresh"),
             patch.object(main, "get_catalog"), patch.object(main, "get_live"), patch.object(main, "get_store"), patch.object(main, "get_player"),
             patch.object(main, "_media", None), contextlib.redirect_stdout(io.StringIO()),
         ):
