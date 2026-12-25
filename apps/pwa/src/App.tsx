@@ -2,14 +2,15 @@ import Install from './Install'
 import AccountLink from './AccountLink'
 import { enrich } from './catalog'
 import { Select } from './Select'
-import { useState, useEffect, useRef, lazy, Suspense } from 'react'
+import { useState, useEffect, useRef } from 'react'
 
 import { type Settings, type Progress, type Item, defaults } from './catalog'
-import { Logo, Icon, Avatar, AppState, useApp, Modal, Loader } from './ui'
+import { Logo, Icon, Avatar, AppState, useApp, Modal, later } from './ui'
 import Home from './Home'
-import { Browse, Live } from './Browse'
-const Details = lazy(() => import('./Details'))
-const Brand = lazy(() => import('./Brand'))
+const Browse = later(() => import('./Browse').then((m) => m.Browse))
+const Live = later(() => import('./Browse').then((m) => m.Live))
+const Details = later(() => import('./Details').then((m) => m.default))
+const Brand = later(() => import('./Brand').then((m) => m.default))
 function useLocal<T>(key: string, initial: T) {
   const [value, set] = useState<T>(() => {
     try {
@@ -310,6 +311,9 @@ export default function App() {
     timer.current = window.setTimeout(() => show(''), 2900)
   }
   useEffect(() => {
+    // El catálogo y la TV no hacen falta para abrir el inicio: llegan justo después.
+    Browse.warm()
+    Live.warm()
     const offlineUnavailable = () =>
       toast('No se pudo activar el modo sin conexión.')
     window.addEventListener('offlineUnavailable', offlineUnavailable)
@@ -509,56 +513,54 @@ export default function App() {
       <Header key={route} route={route} scrolled={scrolled} />
       <main ref={main} onScroll={(e) => change(e.currentTarget.scrollTop > 32)}>
         <div key={route === 'tv' ? 'tv' : path} className="screen">
-          <Suspense fallback={<Loader />}>
-            {route === 'tv' ? (
-              <AccountLink playback>
-                <Live
-                  favoritesOnly={slug === 'favoritos'}
-                  channelId={slug || ''}
-                />
-              </AccountLink>
-            ) : [
-                'cuenta', 'planes', 'pago', 'ajustes', 'avisos', 'pedidos',
-                'vincular',
-                'acceso',
-                'registro',
-                'escanear',
-              ].includes(route) ? (
-              <AccountLink
-                section={route}
-                plan={slug}
-                code={route === 'vincular' ? slug : undefined}
-                register={route === 'registro'}
-                scan={route === 'escanear'}
+          {route === 'tv' ? (
+            <AccountLink playback>
+              <Live
+                favoritesOnly={slug === 'favoritos'}
+                channelId={slug || ''}
               />
-            ) : route === 'perfil' ? (
-              <AccountLink>
-                <Account />
-              </AccountLink>
-            ) : route === 'marca' ? (
-              <Brand />
-            ) : ['catalogo', 'buscar', 'lista', 'coleccion'].includes(route) ? (
-              <Browse route={route} slug={slug} />
-            ) : route === 'ver' ? (
-              <AccountLink playback>
-                <Details
-                  back={lastBrowse.current}
-                  id={slug}
-                  watching
-                  episode={Math.max(1, Number(episode) || 1)}
-                />
-              </AccountLink>
-            ) : route === 'titulo' ? (
+            </AccountLink>
+          ) : [
+              'cuenta', 'planes', 'pago', 'ajustes', 'avisos', 'pedidos',
+              'vincular',
+              'acceso',
+              'registro',
+              'escanear',
+            ].includes(route) ? (
+            <AccountLink
+              section={route}
+              plan={slug}
+              code={route === 'vincular' ? slug : undefined}
+              register={route === 'registro'}
+              scan={route === 'escanear'}
+            />
+          ) : route === 'perfil' ? (
+            <AccountLink>
+              <Account />
+            </AccountLink>
+          ) : route === 'marca' ? (
+            <Brand />
+          ) : ['catalogo', 'buscar', 'lista', 'coleccion'].includes(route) ? (
+            <Browse route={route} slug={slug} />
+          ) : route === 'ver' ? (
+            <AccountLink playback>
               <Details
                 back={lastBrowse.current}
                 id={slug}
-                watching={false}
+                watching
                 episode={Math.max(1, Number(episode) || 1)}
               />
-            ) : (
-              <Home />
-            )}
-          </Suspense>
+            </AccountLink>
+          ) : route === 'titulo' ? (
+            <Details
+              back={lastBrowse.current}
+              id={slug}
+              watching={false}
+              episode={Math.max(1, Number(episode) || 1)}
+            />
+          ) : (
+            <Home />
+          )}
         </div>
         <Footer />
       </main>

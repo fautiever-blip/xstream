@@ -2,11 +2,26 @@ import { getFacets, preloadMedia } from './api'
 import { preloadHlsEngine } from './hls'
 import { Select } from './Select'
 import { loadGuide, playableStation, stationLink, type Station } from './live'
-import { LivePlayer } from './LivePlayer'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import { getVod, genreLabel, enrich, selection, series, tags, normalize, title, type Item } from './catalog'
-import { Card, Empty, Icon, Modal, Art, useApp } from './ui'
+import { Card, Empty, Icon, Loader, Modal, Art, later, useApp } from './ui'
 import { collections } from './Home'
+const LivePlayer = later(
+  () => import('./LivePlayer').then((m) => m.LivePlayer),
+  <section className="liveStage">
+    <a href="#/tv" className="back">
+      <Icon name="arrow-left" />
+      Volver a la guía
+    </a>
+    <div className="watchLayout">
+      <div className="player">
+        <div className="video">
+          <Loader label="Conectando con el canal" />
+        </div>
+      </div>
+    </div>
+  </section>,
+)
 function Search({
   value,
   change,
@@ -289,6 +304,7 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
     }, 250)
   }
   useEffect(() => {
+    LivePlayer.warm()
     preloadHlsEngine().catch(() => {})
     return () => window.clearTimeout(hoverTimer.current)
   }, [])

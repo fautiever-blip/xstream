@@ -1,4 +1,5 @@
 """TV guide and playback. The resolver stays on loopback, behind device grants."""
+import json
 import secrets
 import time
 from typing import Literal
@@ -7,8 +8,10 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from .accounts import account_context, limit, no_store
+from .packed import pack
 from .protected_media import issue_grant, schedule_preload
 from .store import digest
 
@@ -60,10 +63,12 @@ async def channels(app):
                 entry.update(channelKey=key, restricted=restricted)
                 result[key] = entry
             # Se separa y se prepara para buscar aquí, una vez por descarga, y no en cada petición.
-            app.guide_lists = {private: [c for c in result.values() if c["restricted"] == private]
-                               for private in (False, True)}
-            app.guide_text = {key: f"{c.get('name')} {c['channelCode']} {c.get('tags')}".casefold()
-                              for key, c in result.items()}
+            lists = {private: [c for c in result.values() if c["restricted"] == private] for private in (False, True)}
+            text = {key: f"{c.get('name')} {c['channelCode']} {c.get('tags')}".casefold() for key, c in result.items()}
+            whole = {"total": len(lists[False]), "items": lists[False]}
+            app.guide_body = await run_in_threadpool(
+                lambda: pack(json.dumps(whole, ensure_ascii=False, separators=(",", ":")).encode(), 6))
+            app.guide_lists, app.guide_text = lists, text
             app.guide, app.guide_until = result, time.monotonic() + 60
     return app.guide
 

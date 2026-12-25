@@ -10,6 +10,7 @@ const legacyProxy = Object.fromEntries(
 const proxy = {
   '/hls_h264/': { target: process.env.XSTREAM_V1_PROXY || 'http://127.0.0.1:8090', changeOrigin: true },
   '/api/v1/': { target: process.env.XSTREAM_V1_PROXY || 'http://127.0.0.1:8090', changeOrigin: true },
+  '/api/live': { target: process.env.XSTREAM_V1_PROXY || 'http://127.0.0.1:8090', changeOrigin: true },
   ...legacyProxy,
 }
 const pwa: Plugin = {
@@ -26,7 +27,8 @@ const pwa: Plugin = {
     const files: string[] = []
     for (const file of Object.values(bundle)) {
       if (file.fileName.endsWith('.map')) continue
-      if (!/^assets\/hls-/.test(file.fileName)) files.push('/' + file.fileName)
+      // El motor de vídeo y las letras del latín extendido se guardan cuando se usan.
+      if (!/^assets\/(hls-|.+-latin-ext-)/.test(file.fileName)) files.push('/' + file.fileName)
       hash.update(file.fileName).update(file.type === 'chunk' ? file.code : file.source)
     }
     for (const file of readdirSync('public', { recursive: true, encoding: 'utf8' })) {

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from xstream import tv_live
 from xstream.main import create_app
+from xstream.packed import pack
 from xstream.store import digest
 
 
@@ -157,6 +158,28 @@ class TVMedia(TestCase):
             ):
                 with self.subTest(path=path, **params):
                     self.assertEqual(self.codes(path, **params), expected)
+
+    def test_whole_guide_is_prebuilt(self):
+        self.publish(("c1", "Público", "0", "Live"), ("c2", "Privado", "1"))
+        with patch("xstream.tv_media.pack", wraps=pack) as packs:
+            zipped, plain = [self.client.get("/api/live", headers={"Accept-Encoding": e}) for e in ("gzip", "identity")]
+            part = self.client.get("/api/live?q=público")
+            self.assertEqual(packs.call_count, 1)
+            self.assertEqual(zipped.headers["content-encoding"], "gzip")
+            self.assertNotIn("content-encoding", plain.headers)
+            for r in (zipped, plain, part):
+                self.assertEqual((r.status_code, r.content), (200, part.content))
+                self.assertEqual(r.headers["cache-control"], "private, no-store")
+                self.assertEqual(r.headers["content-type"], "application/json")
+            self.assertEqual(part.json()["items"][0], {"name": "Público", "channelCode": "c1", "tags": "Live",
+                                                       "channelKey": digest("c1"), "restricted": False})
+            self.publish(("c3", "Nuevo", "0"))
+            self.client.app.state.guide_until = 0
+            self.assertEqual(self.codes("/api/live"), (1, ["c3"]))
+            self.assertEqual(packs.call_count, 2)
+            self.publish()
+            self.client.app.state.guide_until = 0
+            self.assertEqual(self.client.get("/api/live").json(), {"total": 0, "items": []})
 
     def test_guide_refresh(self):
         self.publish(("c1", "Uno", "0"), ("c2", "Dos", "1"))

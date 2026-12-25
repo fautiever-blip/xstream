@@ -292,21 +292,9 @@ export function preloadMedia(
   }).catch(() => {})
 }
 
+// La guía entera cabe en una respuesta, que el servidor guarda ya comprimida.
 export function getLive(limit = 5000, signal: AbortSignal): Promise<LiveList> {
-  return swr('live:' + limit, async () => {
-    const page = async (offset: number) =>
-      api<LiveList>('v1/live?limit=120&offset=' + offset, signal)
-    const first = await page(0)
-    for (let i = 120; i < Math.min(limit, first.total); i += 360) {
-      const pages = await Promise.all(
-        [i, i + 120, i + 240]
-          .filter((o) => o < Math.min(limit, first.total))
-          .map(page),
-      )
-      first.items.push(...pages.flatMap((p) => p.items))
-    }
-    return first
-  })
+  return swr('live:' + limit, () => api<LiveList>('live?limit=' + limit, signal))
 }
 
 export function getFeatured(signal: AbortSignal): Promise<{ items: Item[] }> {

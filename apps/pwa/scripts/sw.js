@@ -38,7 +38,8 @@ self.addEventListener('fetch', (event) => {
     return
   }
   const onDemand = /^\/art\/[a-z0-9-]+\.webp$/i.test(key) ||
-    /^\/assets\/(?:hls|Details)-[\w-]+\.(?:js|css)$/.test(key)
+    /^\/assets\/(?:hls|Details)-[\w-]+\.(?:js|css)$/.test(key) ||
+    /^\/assets\/[\w-]+-latin-ext-[\w-]+\.woff2$/.test(key)
   if (!assets.has(key) && !onDemand) return
   event.respondWith(
     caches.open(cacheId).then(async (cache) => {

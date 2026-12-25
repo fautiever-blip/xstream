@@ -464,7 +464,6 @@ dialog::backdrop {
 }
 .brand section .logo {
   font-size: clamp(35px, 8vw, 78px);
-  letter-spacing: -0.055em;
 }
 .brand p {
   margin: 16px 0;

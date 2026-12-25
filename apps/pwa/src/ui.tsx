@@ -1,8 +1,8 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react'
-import type { ReactNode } from 'react'
-import { byId, title, series, tags, preloadDetailsChunk, preloadMedia, type Item, type Settings, type Progress } from './catalog'
+import type { ComponentProps, ComponentType, ReactNode } from 'react'
+import { base, byId, title, series, tags, preloadDetailsChunk, preloadMedia, type Item, type Settings, type Progress } from './catalog'
 import { canPlayHevc, preloadHlsEngine } from './hls'
-import { images } from './artwork'
+import { images, reduced, shown, type Shape } from './artwork'
 type State = {
   list: Item[]
   save: (v: Item) => void
@@ -81,8 +81,7 @@ export function Icon({
 export function Logo() {
   return (
     <a href="#/" aria-label="Xstream, inicio" className="logo">
-      <img width="42" height="36" src="/symbol.svg" alt="" />
-      stream
+      <img width="197" height="50" src="/logo.svg" alt="" />
     </a>
   )
 }
@@ -160,7 +159,74 @@ export function Empty({
     </div>
   )
 }
-export function Art({ item }: { item: Parameters<typeof images>[0] }) {
+/**
+ * Un componente que se descarga aparte del arranque y se pinta en cuanto llega. Con lazy(), React
+ * deja el cargador 300 ms como mínimo, aunque `warm` ya lo haya traído.
+ */
+export function later<P extends object>(load: () => Promise<ComponentType<P>>, waiting: ReactNode = <Loader />) {
+  let ready: ComponentType<P> | undefined
+  const get = () => load().then((component) => (ready = component))
+  function Later(props: P) {
+    const [Component, show] = useState(() => ready)
+    const [failed, fail] = useState(false)
+    useEffect(() => {
+      if (!Component)
+        get().then(
+          (component) => show(() => component),
+          () => fail(true),
+        )
+    }, [])
+    if (Component) return <Component {...props} />
+    // Tras publicar otra versión, una pestaña abierta puede pedir un archivo que ya no existe.
+    return failed ? (
+      <Empty icon="warning-circle" label="No se pudo abrir esta pantalla">
+        <button className="btn primary" onClick={() => location.reload()}>
+          Reintentar
+        </button>
+      </Empty>
+    ) : (
+      waiting
+    )
+  }
+  return Object.assign(Later, { warm: () => void get().catch(() => {}) })
+}
+const uncopied = new Set<string>()
+/** Pide la copia que cubre el hueco y, si el servidor aún no la tiene, el original. */
+export function Picture({
+  shape,
+  original,
+  src,
+  onError,
+  ...props
+}: ComponentProps<'img'> & { src: string; shape?: Shape; original?: number }) {
+  const [, missing] = useState('')
+  const copies = shape && !uncopied.has(src) ? reduced(src, shape, base, original) : undefined
+  return (
+    <img
+      key={copies}
+      {...props}
+      srcSet={copies}
+      src={src}
+      onError={(event) => {
+        if (!copies) return onError?.(event)
+        uncopied.add(src)
+        missing(src)
+      }}
+    />
+  )
+}
+// Ancho de una tarjeta. «auto» usa el hueco real donde el navegador lo admite.
+const card =
+  'auto, (min-width: 1200px) 14vw, (min-width: 1024px) 17vw, (min-width: 768px) 21vw, (min-width: 480px) 29vw, 44vw'
+export function Art({
+  item,
+  sizes = card,
+  original,
+}: {
+  item: Parameters<typeof images>[0]
+  sizes?: string
+  original?: number
+}) {
   const [index, set] = useState(0),
     url = images(
       'contentId' in item && !item.posterList?.length ? (byId.get(item.contentId) ?? item) : item,
@@ -169,7 +235,18 @@ export function Art({ item }: { item: Parameters<typeof images>[0] }) {
   return (
     <div className="art">
       {url ? (
-        <img key={url} loading="lazy" decoding="async" alt="" src={url} onError={() => set(index + 1)} />
+        <Picture
+          key={url}
+          // Hay copia de la primera imagen de cada título; de los logos de canales, no.
+          shape={'contentId' in item && !index ? 'tall' : undefined}
+          original={original}
+          sizes={sizes}
+          loading="lazy"
+          decoding="async"
+          alt=""
+          src={url}
+          onError={() => set(index + 1)}
+        />
       ) : (
         <div className="missing">
           <img src="/symbol.svg" alt="" />
@@ -190,6 +267,7 @@ export function Banner({ item, className }: { item: Item; className: string }) {
       fetchPriority="high"
       decoding="async"
       src={url}
+      onLoad={(event) => shown.set(item.contentId, event.currentTarget.currentSrc)}
       onError={() => set(index + 1)}
     />
   ) : null

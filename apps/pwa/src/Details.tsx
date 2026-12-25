@@ -29,7 +29,7 @@ import {
   useApp,
 } from './ui'
 import { MovieGallery } from './MovieGallery'
-import { frames, images } from './artwork'
+import { copyOf, frames, shown } from './artwork'
 type Track = {
   language?: string
   lang?: string
@@ -269,7 +269,13 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           playsInline
           preload="auto"
           ref={video}
-          poster={series(v) ? undefined : images(v, 'poster')[0]}
+          // Al entrar directamente se pide una copia. Si no existe, no hay cartel: el original pesa
+          // unos 2 MB y retrasaría el vídeo.
+          poster={
+            series(v)
+              ? undefined
+              : (shown.get(v.contentId) ?? copyOf(frames(v)[0]?.url ?? '', 1280, base))
+          }
         />
         {loading && <Loader label="Preparando vídeo" />}
         {error && (
@@ -394,7 +400,9 @@ export default function Details({
           <MovieGallery item={v} onUnavailable={() => setNoGallery(true)} />
         )}
         <div className={'info ' + (watching || gallery ? 'watching' : '')}>
-          {!watching && !gallery && <Art item={v} />}
+          {!watching && !gallery && (
+            <Art item={v} sizes="(min-width: 768px) 370px, 55vw" original={800} />
+          )}
           <div>
             <h1>
               {title(v)}

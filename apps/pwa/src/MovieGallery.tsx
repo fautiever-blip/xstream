@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 import type { KeyboardEvent, TouchEvent } from 'react'
-import { frames } from './artwork'
+import { frames, shown } from './artwork'
 import { title, type Item } from './catalog'
-import { Icon } from './ui'
+import { Icon, Picture } from './ui'
 
 export function MovieGallery({ item, onUnavailable }: { item: Item; onUnavailable: () => void }) {
   const [failed, skip] = useState<string[]>([])
@@ -86,13 +86,20 @@ export function MovieGallery({ item, onUnavailable }: { item: Item; onUnavailabl
         }}
       >
         {loaded !== url && <span className="pictureLoading" aria-hidden />}
-        <img
+        <Picture
           key={url}
           src={url}
+          // Solo la primera imagen de cada título tiene copias.
+          shape={url === frames(item)[0].url ? 'wide' : undefined}
+          original={1920}
+          sizes="(min-width: 1024px) 58vw, 100vw"
           alt={label + ' de ' + name}
           fetchPriority="high"
           decoding="async"
-          onLoad={() => setLoaded(url)}
+          onLoad={(event) => {
+            setLoaded(url)
+            shown.set(item.contentId, event.currentTarget.currentSrc)
+          }}
           onError={failedImage}
         />
         <span className="enlarge">

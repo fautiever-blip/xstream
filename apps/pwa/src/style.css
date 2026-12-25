@@ -184,18 +184,12 @@ nav a,
 }
 .logo {
   width: fit-content;
-  font:
-    720 26px/1 'Outfit Variable',
-    sans-serif;
-  letter-spacing: -1.35px;
-  color: white;
+  font-size: 26px;
   min-height: 44px;
 }
 .logo img {
-  height: 0.99em;
+  height: 1.08em;
   width: auto;
-  margin-right: 0.035em;
-  transform: translateY(0.044em);
 }
 .bar nav,
 .profile > svg:last-child {
@@ -871,7 +865,6 @@ footer {
   }
   .logo {
     font-size: 36px;
-    letter-spacing: -1.95px;
   }
   .hero {
     height: clamp(520px, 42.5vw, 830px);

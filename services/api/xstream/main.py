@@ -390,8 +390,12 @@ def create_app(db=CATALOG_DB, state_db=None):
         limit: Annotated[int, Query(ge=1, le=5000)] = 5000,
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ):
-        data = await tv_media.guide(request.app.state, False, offset, limit, q)
-        return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+        state, headers = request.app.state, {"Cache-Control": "private, no-store"}
+        data = await tv_media.guide(state, False, offset, limit, q)
+        # La web la pide entera al abrir la TV: sale ya montada y comprimida.
+        if not q and len(data["items"]) == len(state.guide_lists[False]):
+            return packed_json(request, state.guide_body, headers)
+        return JSONResponse(data, headers=headers)
 
     @app.get("/api/v1/live")
     async def live(

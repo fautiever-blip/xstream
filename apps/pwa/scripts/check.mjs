@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { frames, images } from '../src/artwork.ts'
+import { copyOf, frames, images, reduced } from '../src/artwork.ts'
 import { existsSync, readFileSync } from 'node:fs'
 const brandOnly = process.argv.includes('--brand-only')
 const read = (p) => readFileSync(p, 'utf8')
@@ -32,12 +32,37 @@ assert.deepEqual(
 )
 assert.deepEqual(images({ ...sample, posterList: [one] }, 'poster'), [one.fileUrl])
 assert.deepEqual(frames({ ...sample, posterList: [] }), [])
+// Copias reducidas: solo del arte del catálogo, y solo en medidas que la API guarda.
+const id = '66a33127-ad87-4118-98ea-baac3f7b2094'
+const art = 'https://cdn.example/public/images/' + id
+assert.equal(
+  reduced(art, 'tall'),
+  `/api/v1/img/1/218/${id}.jpg 218w, /api/v1/img/1/436/${id}.jpg 436w`,
+)
+assert.equal(reduced(art.toUpperCase().replace('/PUBLIC/IMAGES/', '/public/images/') + '.PNG', 'tall'), reduced(art, 'tall'))
+assert.equal(
+  reduced(art + '.jpg', 'wide', 'https://api.example', 1920).split(', ').at(-2),
+  `https://api.example/api/v1/img/1/1280/${id}.jpg 1280w`,
+)
+assert.ok(reduced(art, 'wide', '', 1920).endsWith(', ' + art + ' 1920w'))
+for (const other of ['/art/0.webp', 'https://example.com/p.jpg', art + '/x', art + '?a=1', art.slice(0, -1)])
+  assert.equal(reduced(other, 'tall'), undefined, other)
+assert.equal(copyOf(art, 1280), `/api/v1/img/1/1280/${id}.jpg`)
+assert.equal(copyOf('/art/0.webp', 1280), undefined)
+const thumbs = read('../../services/api/xstream/thumbs.py')
+assert.match(thumbs, /^VERSION = 1$/m)
+for (const [, width] of (reduced(art, 'tall') + ' ' + reduced(art, 'wide')).matchAll(/ (\d+)w/g))
+  assert.match(thumbs, new RegExp(`^    "${width}": \\(${width}, `, 'm'), 'La API no guarda copias de ' + width)
 console.log(movies.length, 'películas verificadas con sus recursos de Xuper.')
 const icons = JSON.parse(read('src/icons.json'))
 const sprite = read('public/icons.svg')
 for (const page of ['App', 'Browse', 'Brand', 'Details', 'LivePlayer']) {
   assert.doesNotMatch(read('src/' + page + '.tsx'), /<select\b/, 'Selector nativo en ' + page)
 }
+// Lo que no hace falta para abrir el inicio se descarga aparte.
+assert.doesNotMatch(read('src/App.tsx'), /from '\.\/(Browse|Details|Brand|LivePlayer)'/)
+assert.doesNotMatch(read('src/Browse.tsx'), /from '\.\/LivePlayer'/)
+assert.doesNotMatch(read('src/main.tsx') + read('src/style.css'), /outfit/i)
 const signals = JSON.parse(read('public/live-sources.json'))
 for (const [code, entry] of Object.entries(signals)) {
   assert.ok(code.trim() && entry.name?.trim())
@@ -66,7 +91,7 @@ if (process.argv[2]) {
   const sw = await (await fetch(new URL('/sw.js', origin))).text()
   const assets = JSON.parse(sw.match(/new Set\((\[.+?\])\)/)[1])
   assert.ok(assets.includes('/index.html'))
-  assert.ok(!assets.some((path) => /\/assets\/hls-/.test(path)))
+  assert.ok(!assets.some((path) => /\/assets\/(hls-|.+-latin-ext-)/.test(path)))
   assert.ok(!assets.some((path) => /^\/(api|seg|hls)/.test(path)))
   assert.ok(!assets.includes('/live-sources.json'))
   const entry = await fetch(new URL('/suscripcion.html', origin))

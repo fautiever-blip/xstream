@@ -89,10 +89,11 @@ Con `hevc` directo (`/api/v1/media/{grant}/master.m3u8`), respaldo automático H
 Medido en un Hisense Roku TV de 720p: la aplicación dispone de 50 MB para texturas y cada arte de 1920 × 1080 ocupa 8 MB. Inicio descargaba 17,6 MB en 13 imágenes y 4 no llegaban a verse. En Series fallaban 10 de 13.
 
 - **Roku:** `image()` fija `loadWidth` y `loadHeight` antes de `uri` en las imágenes remotas. La memoria depende de la tarjeta y no del original.
-- **API:** `services/api/xstream/thumbs.py` guarda JPEG de 218, 336, 672, 840 y 1280 px de ancho. `Screen.picture` usa la miniatura si el archivo existe. Si falta, entrega el original y la encarga a un hilo de fondo, de modo que ninguna pantalla espera.
+- **API:** `services/api/xstream/thumbs.py` guarda JPEG de 218, 336, 436, 672, 840 y 1280 px de ancho. `Screen.picture` usa la miniatura si el archivo existe. Si falta, entrega el original y la encarga a un hilo de fondo, de modo que ninguna pantalla espera.
 - **Ruta pública:** `GET /api/v1/img/<versión>/<ancho>/<uuid>.jpg` solo lee del disco. No descarga nada ni acepta direcciones o medidas ajenas a la lista. Se sirve con `immutable`; para cambiar tamaños o calidad hay que subir `VERSION`.
 - **Novedades:** `xstream-thumbs.service` se ejecuta con prioridad mínima al terminar el refresco diario. Prepara las portadas de cada sección, 1.500 títulos recientes con todas las medidas y 6.000 con carátula. El resto del catálogo se crea la primera vez que aparece en un televisor.
 - **Disco:** `/var/lib/xstream-platform/thumbs`, con un límite de 2 GB (`XSTREAM_THUMBS_MAX_MB`). Al superarlo se borran las más antiguas.
-- **Alcance:** Roku y Android TV, incluidas las versiones ya instaladas. La PWA y los logos de canales siguen con el original.
+- **Web:** la PWA pide estas mismas copias con `srcset` (218 y 436 para las carátulas; 672, 840 y 1280 para la primera imagen de la galería). Si falta una, el navegador recibe un 404 sin caché y carga el original. La medida de 436 es solo para la web: `Screen.picture` sigue eligiendo 218 para las tarjetas de TV.
+- **Alcance:** Roku y Android TV, incluidas las versiones ya instaladas, y la PWA. Los logos de canales siguen con el original.
 
 Instalación: copia `services/api/xstream`, `deploy/xstream-thumbs.service` y `deploy/xstream-catalog-refresh.service`, ejecuta `systemctl daemon-reload`, reinicia `xstream-platform-api-v04` e inicia `xstream-thumbs` una vez. Para revertir, restaura `tv.py` y `main.py`; las miniaturas pueden quedarse en el disco.

@@ -103,6 +103,29 @@ class ThumbWork(TestCase):
             finally:
                 t.close()
 
+    def test_one_download_makes_both_posters(self):
+        with TemporaryDirectory() as d:
+            cdn = Cdn(picture(2000, 3000, "JPEG"))
+            t = thumbs(d, cdn)
+
+            def sizes():
+                return [Image.open(io.BytesIO(t.path(name, KEY).read_bytes())).size for name in ("218", "436")]
+            try:
+                self.assertEqual(t.url(SRC, 204, 306), SRC)
+                wait(lambda: not t.pending)
+                self.assertEqual(sizes(), [(218, 308), (436, 616)])
+                self.assertEqual(len(cdn.calls), 1)
+                self.assertEqual(t.url(SRC, 204, 306), f"https://tv.test/api/v1/img/1/218/{KEY}.jpg")
+                # Las hechas antes de existir la grande: se añade esa y la otra no se toca.
+                t.path("436", KEY).unlink()
+                os.utime(t.path("218", KEY), (1000, 1000))
+                cdn.body = picture(262, 370)
+                self.assertEqual(t.make(KEY, SRC, TALL), 1)
+                self.assertEqual(t.path("218", KEY).stat().st_mtime, 1000)
+                self.assertEqual(sizes(), [(218, 308), (262, 370)])
+            finally:
+                t.close()
+
     def test_failure_keeps_original_and_does_not_insist(self):
         with TemporaryDirectory() as d:
             cdn = Cdn(status=503)

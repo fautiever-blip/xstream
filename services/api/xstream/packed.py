@@ -5,8 +5,8 @@ from fastapi import Response
 from starlette.concurrency import run_in_threadpool
 
 
-def pack(body: bytes) -> bytes:
-    return gzip.compress(body, 3, mtime=0)
+def pack(body: bytes, level=3) -> bytes:
+    return gzip.compress(body, level, mtime=0)
 
 
 async def build(cat, make, *args):

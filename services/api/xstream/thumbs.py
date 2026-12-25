@@ -1,4 +1,4 @@
-"""Miniaturas JPEG del arte del catálogo para las pantallas de TV.
+"""Miniaturas JPEG del arte del catálogo para las pantallas de TV y la web.
 
 Nadie espera por una miniatura. ``Thumbs.url`` devuelve su dirección solo si el archivo ya
 existe; si falta, devuelve el arte original y la encarga a un único hilo de fondo. La ruta
@@ -34,12 +34,13 @@ VERSION = 1
 # Cada medida cubre varias tarjetas; el cliente recorta el sobrante.
 SIZES = {
     "218": (218, 308),    # carátulas de 177x249 a 204x306
+    "436": (436, 616),    # las mismas en la web, en móviles y pantallas de alta densidad
     "336": (336, 189),    # 324x183
     "672": (672, 378),    # 504x225 y 672x378
     "840": (840, 474),    # ficha de 768x432 y portada de 840x474
     "1280": (1280, 720),  # vista previa de 1188x612
 }
-TALL, WIDE = ("218",), ("336", "672", "840", "1280")
+TALL, WIDE = ("218", "436"), ("336", "672", "840", "1280")
 HOSTS = frozenset({
     "cftpbe.39114gi1.com",
     "rsoinrbinevu.sk2udp5ku.com",
