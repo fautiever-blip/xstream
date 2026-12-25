@@ -195,11 +195,15 @@ class Player:
         await loop.run_in_executor(self._io, self._disk.put, self._disk.filename(key), data)
 
     def _key(self, session: dict, index: int, mode: str = _ENCODER_VERSION) -> tuple:
+        # El rango evita servir otro trozo si cambia el reparto en segmentos.
+        sg = session["segments"][index]
         return (
             session["sessionId"],
             session.get("mediaCode"),
             index,
             mode,
+            sg["offset"],
+            sg["size"],
         )
 
     # -- obtención de segmento ------------------------------------------- #

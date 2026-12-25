@@ -35,6 +35,35 @@ def parse_idxg(data: bytes) -> dict:
     }
 
 
+# Un segmento de pocos fotogramas suele traer vacía alguna pista de audio (sus
+# paquetes van en el vecino), y ffmpeg falla al convertirlo o al separar esa pista.
+MIN_SEGMENT_MS = 1000
+
+
+def _join(first: dict, last: dict) -> dict:
+    return {
+        "offset": first["offset"],
+        "size": last["offset"] + last["size"] - first["offset"],
+        "start_ms": first["start_ms"],
+        "dur_ms": last["start_ms"] + last["dur_ms"] - first["start_ms"],
+    }
+
+
+def merge_short(segs: list[dict], min_ms: int = MIN_SEGMENT_MS) -> list[dict]:
+    """Une cada segmento más corto que ``min_ms`` con el siguiente, o con el
+    anterior si es el último. Son rangos seguidos del mismo TS."""
+    out: list[dict] = []
+    for sg in segs:
+        if out and out[-1]["dur_ms"] < min_ms:
+            out[-1] = _join(out[-1], sg)
+        else:
+            out.append(sg)
+    if len(out) > 1 and out[-1]["dur_ms"] < min_ms:
+        last = out.pop()
+        out[-1] = _join(out[-1], last)
+    return out
+
+
 def segments_from_idxg(idx: dict) -> list[dict]:
     recs = idx["records"]
     total_size = idx["total_size"]
@@ -52,8 +81,16 @@ def segments_from_idxg(idx: dict) -> list[dict]:
         prev_off = off
         prev_t = t
     if total_size > prev_off:
-        dur = max(total_dur - prev_t, 1000)
         segs.append(
-            {"offset": prev_off, "size": total_size - prev_off, "start_ms": prev_t, "dur_ms": dur}
+            {
+                "offset": prev_off,
+                "size": total_size - prev_off,
+                "start_ms": prev_t,
+                "dur_ms": max(total_dur - prev_t, 0),
+            }
         )
+    segs = merge_short(segs)
+    if segs:
+        # Solo queda corto si el vídeo entero lo es.
+        segs[-1]["dur_ms"] = max(segs[-1]["dur_ms"], MIN_SEGMENT_MS)
     return segs
