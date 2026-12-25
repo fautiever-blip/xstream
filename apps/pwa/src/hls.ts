@@ -18,7 +18,16 @@ export function preloadHlsEngine() {
   return hlsModulePromise
 }
 
-export async function createEngine(video: HTMLVideoElement, signal: AbortSignal, live = false) {
+type Options = { live?: boolean; start?: number; prefetch?: boolean }
+export type Engine = NonNullable<Awaited<ReturnType<typeof createEngine>>>
+
+/** ``start`` pide directamente ese segundo, sin bajar antes el principio. ``prefetch`` baja el
+ *  primer trozo aunque todavía no haya un vídeo en pantalla. */
+export async function createEngine(
+  video: HTMLVideoElement,
+  signal: AbortSignal,
+  { live = false, start = 0, prefetch = false }: Options = {},
+) {
   const native = video.canPlayType('application/vnd.apple.mpegurl')
   if (native && (!window.MediaSource || /Apple/.test(navigator.vendor))) return null
   const { default: Hls } = await preloadHlsEngine()
@@ -31,7 +40,8 @@ export async function createEngine(video: HTMLVideoElement, signal: AbortSignal,
     Hls,
     instance: new Hls({
       enableWorker: true,
-      startFragPrefetch: false,
+      startFragPrefetch: prefetch,
+      startPosition: start > 2 ? start : -1,
       maxBufferLength: 12,
       maxMaxBufferLength: 24,
       backBufferLength: 30,

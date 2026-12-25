@@ -4,6 +4,7 @@ import type Hls from 'hls.js'
 import { AccessError } from './api'
 import { canPlayHevc, createEngine, preloadHlsEngine } from './hls'
 import { watchPlayback } from './telemetry'
+import { addresses, takeWarm, warmUp, type Warm } from './warm'
 import {
   base,
   byId,
@@ -96,6 +97,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
     const watch = watchPlayback(el, { kind: 'vod', key: v.contentId, episode })
     let last = 0,
       started = false,
+      prepared = false,
       firstFrame = false,
       nextPreloaded = false,
       fallbackUrl = '',
@@ -142,7 +144,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       const ms = Math.round(performance.now() - t0)
       el.dataset.startupMs = String(ms)
       el.dataset.codec = triedFallback ? 'h264' : activeCodecLabel
-      watch.started(ms)
+      watch.started(ms, prepared ? 'preparado' : undefined)
     }
     let activeCodecLabel: 'hevc' | 'h264' = 'h264'
     function ready() {
@@ -160,9 +162,14 @@ function Player({ v, episode }: { v: Item; episode: number }) {
         wait(false)
       }
     }
-    async function attach(url: string) {
-      const engine = await createEngine(el, ac.signal)
-      if (ac.signal.aborted) return
+    async function attach(url: string, warm?: Warm) {
+      const ready = await warm?.engine
+      prepared = Boolean(ready)
+      const engine = ready || (await createEngine(el, ac.signal, { start: resume.current }))
+      if (ac.signal.aborted) {
+        engine?.instance.destroy()
+        return
+      }
       if (!engine) {
         el.src = url
         return
@@ -174,7 +181,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       })
       instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, tracks)
       instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, tracks)
-      instance.loadSource(url)
+      if (!ready) instance.loadSource(url)
       instance.attachMedia(el)
     }
     function tryFallback(reason: unknown): boolean {
@@ -246,23 +253,25 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       watch.request()
       try {
         const hevcSupported = canPlayHevc(el)
-        const session = await playSession(
-          v.contentId,
-          { quality, episode, force: attempt > 0, hevc: hevcSupported },
-          ac.signal,
-        )
-        if (ac.signal.aborted) return
+        const request = () =>
+          playSession(
+            v.contentId,
+            { quality, episode, force: attempt > 0, hevc: hevcSupported },
+            ac.signal,
+          )
+        const warm = attempt ? undefined : takeWarm(v.contentId, episode, resume.current)
+        const session = await (warm ? warm.session.catch(request) : request())
+        if (ac.signal.aborted) {
+          warm?.engine.then((ready) => ready?.instance.destroy())
+          return
+        }
         setSingle(onlyAudio(session.audioLangs))
-        const useHevc = Boolean(hevcSupported && session.hls && session.codec === 'hevc')
-        activeCodecLabel = useHevc ? 'hevc' : 'h264'
+        const source = addresses(session, hevcSupported)
+        activeCodecLabel = source.hevc ? 'hevc' : 'h264'
         setActiveCodec(activeCodecLabel)
         watch.use(activeCodecLabel)
-        const primaryUrl = base + (useHevc ? session.hls! : session.hlsH264)
-        fallbackUrl =
-          useHevc && session.hlsH264 && session.hls !== session.hlsH264
-            ? base + session.hlsH264
-            : ''
-        await attach(primaryUrl)
+        fallbackUrl = source.fallback
+        await attach(source.url, warm)
       } catch (e) {
         if (!ac.signal.aborted && !(e instanceof AccessError)) watch.error(e)
         report((e as Error).message)
@@ -363,7 +372,7 @@ export default function Details({
   watching: boolean
   episode: number
 }) {
-  const { list, history } = useApp()
+  const { list, history, settings } = useApp()
   const [noGallery, setNoGallery] = useState(false)
   const [item, set] = useState<Item | undefined>(
     () =>
@@ -404,6 +413,15 @@ export default function Details({
     preloadHlsEngine().catch(() => {})
     preloadMedia('vod', id, { episode: prev?.episode || targetEp, hevc: canPlayHevc() })
   }, [watching, id, prev?.episode, targetEp])
+  useEffect(() => {
+    if (watching) return
+    return warmUp({
+      id,
+      episode: prev?.episode || targetEp,
+      start: prev?.time || 0,
+      language: settings.language,
+    })
+  }, [watching, id, prev?.episode, prev?.time, targetEp, settings.language])
   if (!item)
     return error ? (
       <Empty icon="warning-circle" label={error}>

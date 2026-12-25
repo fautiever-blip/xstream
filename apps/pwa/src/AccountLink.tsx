@@ -169,6 +169,17 @@ function Scanner({ exit }: { exit: () => void }) {
 
 let cachedAccount: Account | null | undefined
 
+/** Si la cuenta puede reproducir. Lo recuerda, y así el reproductor no espera a comprobarlo. */
+export async function signedIn() {
+  if (cachedAccount === undefined) {
+    const r = await fetch('/api/v1/accounts/me', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null)
+    const data: Account | null | undefined = r?.ok ? await r.json().catch(() => undefined) : undefined
+    // Mientras tanto se pudo entrar o salir de la cuenta: manda lo más reciente.
+    if (cachedAccount === undefined && data) cachedAccount = data
+  }
+  return Boolean(cachedAccount?.entitled)
+}
+
 export default function AccountLink({
   section = '',
   plan = '',

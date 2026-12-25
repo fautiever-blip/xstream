@@ -121,7 +121,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
       if (!active || ac.signal.aborted) return
       if (!url) return failed()
       stalled()
-      const player = await createEngine(video, ac.signal, true)
+      const player = await createEngine(video, ac.signal, { live: true })
       if (!active || ac.signal.aborted) return
       if (!player) {
         video.src = url

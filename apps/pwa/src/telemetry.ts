@@ -60,9 +60,9 @@ export function watchPlayback(el: HTMLVideoElement, item: Watched) {
     use(value: 'hevc' | 'h264') {
       codec = value
     },
-    started(ms: number) {
+    started(ms: number, detail?: string) {
       playing = true
-      send('first_frame', { ms })
+      send('first_frame', { ms, detail })
     },
     fallback(reason: unknown) {
       finish()
