@@ -18,6 +18,9 @@
 		max_size 1MiB
 	}
 	reverse_proxy 127.0.0.1:8094 {
+		# La API se reinicia cada día tras refrescar el catálogo: espera a que vuelva en vez de dar 502.
+		lb_try_duration 8s
+		lb_try_interval 100ms
 		header_up -CF-Connecting-IP
 		header_up X-Forwarded-For {client_ip}
 	}
