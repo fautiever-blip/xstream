@@ -3,9 +3,16 @@ import asyncio
 import json
 import re
 import subprocess
+import tempfile
+from pathlib import Path
 
 from fastapi import HTTPException
 
+# Copy packet timestamps so the separate playlists stay synchronized across seeks.
+FFMPEG = ["ffmpeg", "-nostdin", "-v", "error", "-copyts", "-f", "mpegts", "-i", "pipe:0"]
+COPY = ["-c", "copy", "-mpegts_copyts", "1", "-muxdelay", "0", "-f", "mpegts"]
+# Titles carry 1-3 audios. Any beyond this are separated only when a player asks for them.
+SPLIT_AUDIOS = 4
 LANGUAGES = {
     "spa": ("es", "Español"), "eng": ("en", "Inglés"), "por": ("pt", "Portugués"),
     "fre": ("fr", "Francés"), "fra": ("fr", "Francés"), "ita": ("it", "Italiano"),
@@ -76,13 +83,31 @@ def select(track, languages):
     raise HTTPException(404, "Pista no disponible")
 
 
-def remux(data, mapping):
-    # Copy packet timestamps so the separate playlists stay synchronized across seeks.
+def split(data, languages):
+    """Separate the video and its audios in one ffmpeg run: starting it costs more than the copy.
+
+    Return {track: bytes}. A track that is missing here must be requested through remux().
+    """
+    tracks = ["v", *(f"a{i}" for i in range(min(len(languages), SPLIT_AUDIOS)))]
     try:
-        process = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-copyts", "-f", "mpegts", "-i", "pipe:0",
-             *mapping, "-c", "copy", "-mpegts_copyts", "1", "-muxdelay", "0", "-f", "mpegts", "pipe:1"],
-            input=data, capture_output=True, timeout=12, check=True)
+        with tempfile.TemporaryDirectory(prefix="xstream-split-") as tmp:
+            outputs = [arg for track in tracks
+                       for arg in (*select(track, languages), *COPY, str(Path(tmp, track)))]
+            subprocess.run([*FFMPEG, *outputs], input=data, capture_output=True, timeout=12, check=True)
+            parts = {track: Path(tmp, track).read_bytes() for track in tracks}
+    except subprocess.TimeoutExpired as exc:
+        # Retrying each track now would add load to a server that is already behind.
+        raise HTTPException(503, "Pista temporalmente no disponible") from exc
+    except (OSError, subprocess.SubprocessError):
+        # One damaged or absent audio stops the whole run; the others can still play on their own.
+        return {}
+    return {track: part for track, part in parts.items() if part}
+
+
+def remux(data, mapping):
+    try:
+        process = subprocess.run([*FFMPEG, *mapping, *COPY, "pipe:1"],
+                                 input=data, capture_output=True, timeout=12, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(503, "Pista temporalmente no disponible") from exc
     if not process.stdout:

@@ -1,3 +1,4 @@
+import gzip
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -328,9 +329,37 @@ class TVMedia(TestCase):
         self.assertEqual(self.client.get(playlist.replace("/a1/", "/a3/"), headers=self.tv).status_code, 404)
         part = self.client.get(playlist, headers=self.tv).text.splitlines()[-1]
         self.assertEqual(self.client.get(part, headers=self.other).status_code, 401)
-        with patch("xstream.audio_tracks.remux", return_value=b"audio") as remux:
+        video = part.replace("/a1/", "/v/")
+        with patch("xstream.audio_tracks.split", return_value={"v": b"video", "a1": b"audio"}) as split, \
+             patch("xstream.audio_tracks.remux", return_value=b"alone") as remux:
             self.assertEqual(self.client.get(part, headers=self.tv).content, b"audio")
-            remux.assert_called_once_with(b"transport", ["-map", "0:a:1"])
+            self.assertEqual(self.client.get(video, headers=self.tv).content, b"video")
+            split.assert_called_once_with(b"transport", ["spa", "eng"])
+            remux.assert_not_called()
+            # A track that the shared run did not return is separated on its own, once.
+            for _ in range(2):
+                self.assertEqual(self.client.get(part.replace("/a1/", "/a0/"), headers=self.tv).content, b"alone")
+            remux.assert_called_once_with(b"transport", ["-map", "0:a:0"])
+            split.assert_called_once()
+
+    def test_segment_length_is_forwarded(self):
+        def upstream(req):
+            if req.url.path == "/api/play/demo":
+                return httpx.Response(200, json={"sessionId": "demo", "hlsH264": "/hls_h264/demo.m3u8"})
+            if req.url.path.endswith("/1.ts"):
+                return httpx.Response(200, content=gzip.compress(b"transport"), headers={"Content-Encoding": "gzip"})
+            return httpx.Response(200, content=b"transport")
+        app = self.client.app.state
+        app.catalog = None
+        app.upstream._transport = httpx.MockTransport(upstream)
+        with patch("xstream.audio_tracks._probe", return_value=[]):
+            uri = self.client.post("/api/v1/playback/demo", json={}, headers=self.tv).json()["hlsH264"]
+        base = "/api/v1/media/" + uri.rsplit("/", 1)[1].removesuffix(".m3u8")
+        plain = self.client.get(base + "/2.ts", headers=self.tv)
+        self.assertEqual((plain.content, plain.headers.get("Content-Length")), (b"transport", "9"))
+        # The size of a compressed body is not the size of what the player receives.
+        packed = self.client.get(base + "/1.ts", headers=self.tv)
+        self.assertEqual((packed.content, packed.headers.get("Content-Length")), (b"transport", None))
 
     def test_navigation(self):
         self.post("change", {"kind":"pin", "value":"4321"})
@@ -391,16 +420,16 @@ class TVMedia(TestCase):
             self.assertIn("hvc1.1.6.L93.B0", master)
             v_pl = master.splitlines()[-1]
             seg_url = self.client.get(v_pl, headers=self.tv).text.splitlines()[-1]
-            with patch("xstream.audio_tracks.remux", return_value=b"hevc-video-only") as remux:
+            with patch("xstream.audio_tracks.split", return_value={"v": b"hevc-video-only"}) as split:
                 self.assertEqual(self.client.get(seg_url, headers=self.tv).content, b"hevc-video-only")
-                remux.assert_called_once_with(b"hevc-ts", ["-map", "0:v:0", "-map", "0:s?"])
+                split.assert_called_once_with(b"hevc-ts", ["spa", "eng"])
 
             # Fallback grant still serves H.264 playlist/segments on the same session
             fb_master = self.client.get(data["hlsH264"], headers=self.tv).text
             self.assertIn("avc1.4d401f", fb_master)
             fb_pl = fb_master.splitlines()[-1]
             fb_seg = self.client.get(fb_pl, headers=self.tv).text.splitlines()[-1]
-            with patch("xstream.audio_tracks.remux", return_value=b"h264-video-only"):
+            with patch("xstream.audio_tracks.split", return_value={"v": b"h264-video-only"}):
                 self.assertEqual(self.client.get(fb_seg, headers=self.tv).content, b"h264-video-only")
         self.assertIn("/seg/hevc1/0.ts", seen_paths)
 

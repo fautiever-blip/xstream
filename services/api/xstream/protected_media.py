@@ -133,20 +133,31 @@ async def _fetch_vod_raw_seg(app, seg_prefix, ref, number):
     return await _singleflight(app, ("raw", key), load)
 
 
-async def _get_track_seg(app, seg_prefix, ref, track, mapping, number):
-    key = (seg_prefix, ref, track, number)
-    cached = _lru_get(app, "vod_track_segs", key)
-    if cached is not None:
-        return cached
+async def _get_track_seg(app, seg_prefix, ref, track, languages, number):
+    mapping = audio_tracks.select(track, languages)
+    key = (seg_prefix, ref, number)
 
-    async def build():
+    async def split():
         raw_bytes = await _fetch_vod_raw_seg(app, seg_prefix, ref, number)
         async with app.remux:
-            data = await asyncio.to_thread(audio_tracks.remux, raw_bytes, mapping)
-        _lru_put(app, "vod_track_segs", key, data, maxlen=64)
-        return data
+            parts = await asyncio.to_thread(audio_tracks.split, raw_bytes, languages)
+        _lru_put(app, "vod_track_segs", key, parts, maxlen=64)
+        return parts
 
-    return await _singleflight(app, ("trk", key), build)
+    # A player asks for the video and one audio of each segment: both come from the same run.
+    parts = _lru_get(app, "vod_track_segs", key)
+    if parts is None:
+        parts = await _singleflight(app, ("split", key), split)
+    if track in parts:
+        return parts[track]
+
+    async def alone():
+        raw_bytes = await _fetch_vod_raw_seg(app, seg_prefix, ref, number)
+        async with app.remux:
+            parts[track] = await asyncio.to_thread(audio_tracks.remux, raw_bytes, mapping)
+        return parts[track]
+
+    return await _singleflight(app, ("trk", key, track), alone)
 
 
 def _seed_audio_langs(app, ref, result):
@@ -173,10 +184,7 @@ def _schedule_vod_warm(app, ref, hevc, langs):
     async def warm():
         jobs = [_fetch_vod_playlist(app, src_prefix, ref), _fetch_vod_raw_seg(app, seg_prefix, ref, 0)]
         if len(langs) > 1:
-            jobs.append(_get_track_seg(app, seg_prefix, ref, "v", audio_tracks.select("v", langs), 0))
-            for idx in range(min(len(langs), 4)):
-                trk = f"a{idx}"
-                jobs.append(_get_track_seg(app, seg_prefix, ref, trk, audio_tracks.select(trk, langs), 0))
+            jobs.append(_get_track_seg(app, seg_prefix, ref, "v", langs, 0))
         await asyncio.gather(*jobs, return_exceptions=True)
 
     task = asyncio.create_task(warm())
@@ -449,7 +457,8 @@ async def track_context(request, grant, track):
         languages = await audio_tracks.detect(request.app.state, ref)
     except httpx.HTTPError as exc:
         raise HTTPException(503, "Pistas temporalmente no disponibles") from exc
-    return ref, audio_tracks.select(track, languages), codec
+    audio_tracks.select(track, languages)
+    return ref, languages, codec
 
 
 @router.get("/api/v1/media/{grant}/track/{track}/index.m3u8")
@@ -460,13 +469,13 @@ async def track_playlist(request: Request, grant: str, track: str):
 
 @router.get("/api/v1/media/{grant}/track/{track}/{number}.ts")
 async def track_segment(request: Request, grant: str, track: str, number: int):
-    ref, mapping, codec = await track_context(request, grant, track)
+    ref, languages, codec = await track_context(request, grant, track)
     if not 0 <= number <= 200000:
         raise HTTPException(404, "Segmento no encontrado")
     app = request.app.state
     seg_prefix = "seg" if codec == "hevc" else "seg_h264"
     try:
-        data = await _get_track_seg(app, seg_prefix, ref, track, mapping, number)
+        data = await _get_track_seg(app, seg_prefix, ref, track, languages, number)
     except httpx.HTTPError as exc:
         raise HTTPException(503, "Segmento temporalmente no disponible") from exc
     return Response(data, media_type="video/mp2t", headers=HEADERS)
@@ -571,4 +580,8 @@ async def stream_segment(request, path):
                 yield chunk
         finally:
             await response.aclose()
-    return StreamingResponse(body(), media_type="video/mp2t", headers=HEADERS)
+    headers = dict(HEADERS)
+    # The decoded size is only known when the upstream did not compress the body.
+    if "Content-Length" in response.headers and "Content-Encoding" not in response.headers:
+        headers["Content-Length"] = response.headers["Content-Length"]
+    return StreamingResponse(body(), media_type="video/mp2t", headers=headers)
