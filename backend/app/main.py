@@ -197,6 +197,7 @@ async def lifespan(app: FastAPI):
     print(f"[xuper] live: {live.total} canales", flush=True)
     get_store()
     serve_probes(get_media())
+    get_player()  # recorre la caché de disco antes de aceptar peticiones
     yield
     if _player is not None:
         _player.shutdown()
