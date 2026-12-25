@@ -8,6 +8,11 @@ La API de la plataforma y el backend de vídeo son servicios diferentes. Las uni
 - Instalar Fail2ban con el soporte de Python para systemd. Usar `xstream-sshd.local` en `/etc/fail2ban/jail.d/`. El bloqueo usa nftables.
 - La tabla independiente de `/etc/xstream-input.nft` aplica una política de entrada restrictiva a IPv4 e IPv6. En esta máquina el tráfico web de eth0 pasa por NAT desde 80 y 443 a 8088 y 8443. La regla comprueba el puerto original. No abrir directamente los puertos internos. La unidad `xstream-input.service` no vacía reglas ajenas. Preparar una reversión temporizada antes de ajustar la red y cancelarla tras verificar una conexión SSH nueva y el tráfico web.
 
+## Red y memoria del sistema
+
+- Instalar [99-xstream-net.conf](../99-xstream-net.conf) en `/etc/sysctl.d/` y aplicarlo con `sysctl --system`. Activa BBR con `fq` y evita que TCP vuelva a arrancar lento tras la pausa entre segmentos. Acelera el tramo del servidor a Cloudflare, no el de Cloudflare al usuario. `fq` se asigna a eth0 al arrancar; para activarlo sin reiniciar, ejecutar `tc qdisc replace dev eth0 root fq`. Solo las conexiones nuevas usan BBR.
+- Crear un archivo de intercambio de 4 GB como margen ante picos de memoria: `fallocate -l 4G /swapfile`, `chmod 600 /swapfile`, `mkswap /swapfile`, `swapon /swapfile` y la línea `/swapfile none swap sw 0 0` en `/etc/fstab`. Instalar [99-xstream-swap.conf](../99-xstream-swap.conf) en `/etc/sysctl.d/` para usar antes la RAM. El kernel de la máquina no incluye `zram`.
+
 ## Backend de vídeo
 
 - Entorno aislado en `/opt/xstream/venv-sec` con [las dependencias fijadas](../../backend/requirements.txt). Mantener código y entorno bajo propiedad de root. El usuario de sistema `xstream` sin shell solo necesita escritura persistente en `data/private`, `data/sessions` y `data/segcache`, de su propiedad y con modo 0700. Verificar la lectura del catálogo y sus ficheros auxiliares de SQLite.
