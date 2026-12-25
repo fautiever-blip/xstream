@@ -85,9 +85,10 @@ def validate_response(resp):
     return resp
 
 
-async def read_bounded(resp, limit):
+async def read_bounded(resp, limit, alive=lambda: None):
     data = bytearray()
     async for chunk in resp.content.iter_chunked(65536):
+        alive()
         if len(data) + len(chunk) > limit:
             raise MediaPolicyError("Respuesta de medios demasiado grande")
         data.extend(chunk)
@@ -123,6 +124,10 @@ def probe(url, headers, timeout, max_bytes=None):
 
 
 DEFAULT_UA = "xuper/50200"
+# El CDN tarda 14 ms en contestar, pero un 1 % de las veces más de 4 s sin que haya ningún fallo. Por
+# eso una descarga callada no se corta: se lanza otra igual y vale la primera que termine.
+SILENCE = 3.0
+MAX_TRIES = 4
 
 
 class MediaClient:
@@ -166,18 +171,52 @@ class MediaClient:
         timeout: float = 30.0,
     ) -> bytes:
         """Descarga un rango exacto de bytes del CDN (para transcodificar)."""
+        loop = asyncio.get_running_loop()
+        began = beat = loop.time()
+
+        def alive():
+            nonlocal beat
+            beat = loop.time()
+
+        pending, tries = set(), 0
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    if tries < MAX_TRIES and (not tries or loop.time() - beat >= SILENCE):
+                        pending.add(asyncio.create_task(self._range(url, headers, start, end, alive)))
+                        tries += 1
+                        alive()
+                    wait = max(0.0, beat + SILENCE - loop.time()) if tries < MAX_TRIES else None
+                    done, pending = await asyncio.wait(
+                        pending, timeout=wait, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    failed = None
+                    for task in done:
+                        failed = task.exception()
+                        if failed is None:
+                            return task.result()
+                    # El fallo de una no descarta a las demás.
+                    if failed is not None and not pending:
+                        raise failed
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            if tries > 1:
+                host = urlsplit(url).hostname
+                print(f"[cdn] {host} callado: {tries} descargas, {loop.time() - began:.1f} s", flush=True)
+
+    async def _range(self, url, headers, start, end, alive) -> bytes:
         h = self._headers(headers, {"Range": f"bytes={start}-{end}"})
         s = await self._get()
-        t = aiohttp.ClientTimeout(total=timeout)
-        url = transport_url(url)
         async with s.get(
-            URL(url, encoded=True), headers=h, timeout=t, allow_redirects=False
+            URL(transport_url(url), encoded=True), headers=h, allow_redirects=False
         ) as resp:
+            alive()
             validate_response(resp)
             if resp.status not in (200, 206):
                 raise RuntimeError(f"CDN status {resp.status}")
-            data = await read_bounded(resp, end - start + 1)
-        return data
+            return await read_bounded(resp, end - start + 1, alive)
 
     async def open_stream(
         self, url: str, headers: dict | None, range_header: str | None = None
