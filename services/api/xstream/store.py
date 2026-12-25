@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS events_device_ts ON events(device_id, ts);
+CREATE TABLE IF NOT EXISTS web_events (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, ts INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+    episode INTEGER NOT NULL, codec TEXT, ms INTEGER, position INTEGER, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS web_events_ts ON web_events(ts);
 CREATE TABLE IF NOT EXISTS favorites (
     device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     content_id TEXT NOT NULL, created INTEGER NOT NULL,
@@ -177,6 +183,15 @@ class Store:
             conn.execute("DELETE FROM events WHERE ts<?", (now - 30 * 86400,))
             return True
 
+    def save_web_event(self, user_id, event):
+        now = int(time.time())
+        with self.db(revokes=False) as conn:
+            conn.execute(
+                """INSERT INTO web_events(user_id,name,ts,kind,key,episode,codec,ms,position,detail)
+                   VALUES(:user_id,:name,:ts,:kind,:key,:episode,:codec,:ms,:position,:detail)""",
+                {**event, "user_id": user_id, "ts": now})
+            conn.execute("DELETE FROM web_events WHERE ts<?", (now - 30 * 86400,))
+
     # -- cliente: favoritos / historial / notificaciones ------------------- #
 
     def favorites(self, device_id):
@@ -250,11 +265,14 @@ class Store:
                    AND (d.token_expires IS NULL OR d.token_expires>unixepoch())
                    AND (s.expires_on IS NULL OR s.expires_on>=date('now'))""", (now - 120,)
             ).fetchone()[0]
-            events = conn.execute(
-                "SELECT name, COUNT(*) FROM events WHERE ts>=? GROUP BY name", (now - 1800,)
-            ).fetchall()
+            events = conn.execute("""
+                SELECT name, COUNT(*) FROM (SELECT name, ts FROM events
+                    UNION ALL SELECT name, ts FROM web_events)
+                WHERE ts>=? GROUP BY name
+            """, (now - 1800,)).fetchall()
             latency = conn.execute("""
-                SELECT COUNT(startup_ms), AVG(startup_ms) FROM events
+                SELECT COUNT(startup_ms), AVG(startup_ms) FROM (SELECT name, ts, startup_ms FROM events
+                    UNION ALL SELECT name, ts, ms FROM web_events)
                 WHERE ts>=? AND name='first_frame'
             """, (now - 1800,)).fetchone()
         return {

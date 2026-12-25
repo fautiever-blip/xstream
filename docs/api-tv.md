@@ -14,6 +14,7 @@ Usa el mismo origen HTTPS para JSON y HLS. Apunta todos los clientes a `/api/v1`
 | Canales por páginas | GET /api/v1/live |
 | Sesión de reproducción | POST /api/v1/playback/{id} |
 | Actividad y primer fotograma | POST /api/v1/events |
+| Arranque, parones y errores de la web (con sesión web) | POST /api/v1/events/web |
 
 El catálogo acepta `q`, `type` (`movie`, `teleplay` o `all`), `genre`, `actor`, `sort`, `limit` hasta 120 y `offset`. Carga 24 títulos inicialmente. Las carátulas se cargan al entrar en pantalla, según el SDK de cada televisor. Usa `total` para determinar si quedan páginas. El catálogo y sus fichas reflejan títulos ocultos. Los destacados se devuelven por separado.
 

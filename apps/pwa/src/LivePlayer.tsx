@@ -4,6 +4,7 @@ import { AccessError, SignalUnavailable, preloadMedia } from './api'
 import { createEngine } from './hls'
 import { Select } from './Select'
 import { type Station, resolveSignal, stationLink } from './live'
+import { watchPlayback } from './telemetry'
 import { Empty, Loader, Icon, useApp } from './ui'
 
 function Broadcast({ station, alternate }: { station: Station; alternate?: Station }) {
@@ -24,6 +25,8 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
     const video = media.current!
     const ac = new AbortController()
     const t0 = performance.now()
+    const watch = watchPlayback(video, { kind: 'live', key: station.channelCode })
+    if (!retries.current) watch.request()
     let active = true
     let reconnect = 0
     let healthy = 0
@@ -41,6 +44,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
       window.clearTimeout(deadline)
       window.clearTimeout(healthy)
       ac.abort()
+      if (!(reason instanceof AccessError)) watch.error(reason)
       if (import.meta.env.DEV)
         console.warn(
           'TV en vivo',
@@ -92,7 +96,9 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
     function playing() {
       if (!firstFrame) {
         firstFrame = true
-        video.dataset.startupMs = String(Math.round(performance.now() - t0))
+        const ms = Math.round(performance.now() - t0)
+        video.dataset.startupMs = String(ms)
+        watch.started(ms)
       }
       window.clearTimeout(deadline)
       window.clearTimeout(healthy)
@@ -150,6 +156,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
     connect().catch(failed)
     return () => {
       active = false
+      watch.stop()
       ac.abort()
       window.clearTimeout(deadline)
       video.removeEventListener('loadeddata', ready)

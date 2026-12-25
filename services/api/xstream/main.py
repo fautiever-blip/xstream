@@ -72,6 +72,17 @@ class Event(BaseModel):
     startup_ms: Annotated[int, Field(ge=0, le=180000)] | None = None
 
 
+class WebEvent(BaseModel):
+    name: Literal["play_request", "first_frame", "stall", "play_fallback", "play_error"]
+    kind: Literal["vod", "live"]
+    key: Annotated[str, Field(min_length=1, max_length=160)]
+    episode: Annotated[int, Field(ge=1, le=10000)] = 1
+    codec: Literal["hevc", "h264"] | None = None
+    ms: Annotated[int, Field(ge=0, le=180000)] | None = None
+    position: Annotated[int, Field(ge=0, le=1000000)] | None = None
+    detail: Annotated[str, Field(max_length=120)] | None = None
+
+
 class Playback(BaseModel):
     episode: Annotated[int, Field(ge=1, le=10000)] = 1
     quality: Literal["720", "1080"] = "720"
@@ -474,6 +485,19 @@ def create_app(db=CATALOG_DB, state_db=None):
     def event(data: Event, request: Request, account=Depends(device)):
         if not request.app.state.store.save_event(account["id"], data.name, data.startup_ms):
             raise HTTPException(429, "Demasiados eventos")
+        return Response(status_code=204)
+
+    @app.post("/api/v1/events/web", status_code=204)
+    def web_event(data: WebEvent, request: Request):
+        limit_in_memory(request, "web-events", 300)
+        account = account_context(request)
+        if not account:
+            raise HTTPException(401, "Inicia sesión en Xstream")
+        event = data.model_dump()
+        request.app.state.store.save_web_event(account["user_id"], event)
+        if data.name in ("stall", "play_fallback", "play_error"):
+            # Al registro del servicio, sin la cuenta. En JSON un texto no puede fingir otra línea.
+            print("[web]", json.dumps({k: v for k, v in event.items() if v is not None}), flush=True)
         return Response(status_code=204)
 
     @app.get("/api/v1/admin/overview", dependencies=operator)

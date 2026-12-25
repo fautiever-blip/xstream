@@ -1,7 +1,9 @@
 import { Select } from './Select'
 import { useState, useEffect, useRef } from 'react'
 import type Hls from 'hls.js'
+import { AccessError } from './api'
 import { canPlayHevc, createEngine, preloadHlsEngine } from './hls'
+import { watchPlayback } from './telemetry'
 import {
   base,
   byId,
@@ -82,6 +84,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
     const el = video.current!,
       ac = new AbortController()
     const t0 = performance.now()
+    const watch = watchPlayback(el, { kind: 'vod', key: v.contentId, episode })
     let last = 0,
       started = false,
       firstFrame = false,
@@ -130,6 +133,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       const ms = Math.round(performance.now() - t0)
       el.dataset.startupMs = String(ms)
       el.dataset.codec = triedFallback ? 'h264' : activeCodecLabel
+      watch.started(ms)
     }
     let activeCodecLabel: 'hevc' | 'h264' = 'h264'
     function ready() {
@@ -157,18 +161,18 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       const { Hls, instance } = engine
       hls.current = instance
       instance.on(Hls.Events.ERROR, (_, data) => {
-        if (!data.fatal) return
-        if (tryFallback()) return
-        failed()
+        if (data.fatal) failed(`${data.details} ${data.response?.code || ''}`)
       })
       instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, tracks)
       instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, tracks)
       instance.loadSource(url)
       instance.attachMedia(el)
     }
-    function tryFallback(): boolean {
+    function tryFallback(reason: unknown): boolean {
       if (!fallbackUrl || triedFallback || ac.signal.aborted) return false
       triedFallback = true
+      watch.fallback(reason)
+      watch.use('h264')
       activeCodecLabel = 'h264'
       setActiveCodec('h264')
       started = false
@@ -181,8 +185,9 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       el.src = fallbackUrl
       return true
     }
-    function failed() {
-      if (tryFallback()) return
+    function failed(reason: unknown) {
+      if (ac.signal.aborted || tryFallback(reason)) return
+      watch.error(reason)
       report('La señal se interrumpió. Renueva la sesión para continuar.')
     }
     function store() {
@@ -222,6 +227,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
     el.addEventListener('pause', store)
     window.addEventListener('pagehide', store)
     async function start() {
+      watch.request()
       try {
         const hevcSupported = canPlayHevc(el)
         const session = await playSession(
@@ -233,6 +239,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
         const useHevc = Boolean(hevcSupported && session.hls && session.codec === 'hevc')
         activeCodecLabel = useHevc ? 'hevc' : 'h264'
         setActiveCodec(activeCodecLabel)
+        watch.use(activeCodecLabel)
         const primaryUrl = base + (useHevc ? session.hls! : session.hlsH264)
         fallbackUrl =
           useHevc && session.hlsH264 && session.hls !== session.hlsH264
@@ -240,12 +247,14 @@ function Player({ v, episode }: { v: Item; episode: number }) {
             : ''
         await attach(primaryUrl)
       } catch (e) {
+        if (!ac.signal.aborted && !(e instanceof AccessError)) watch.error(e)
         report((e as Error).message)
       }
     }
     start()
     return () => {
       store()
+      watch.stop()
       ac.abort()
       window.removeEventListener('pagehide', store)
       el.removeEventListener('error', failed)
