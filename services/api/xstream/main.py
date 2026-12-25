@@ -23,7 +23,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from pydantic import BaseModel, Field, StringConstraints
 
 from .analytics import realtime
-from .accounts import (account_context, hash_password, limit as auth_limit, limit_in_memory,
+from .accounts import (Attempts, account_context, forgive, hash_password, limit as auth_limit, limit_in_memory,
                        router as accounts_router, setup_accounts)
 from .catalog import Catalog
 from .config import CATALOG_DB
@@ -182,6 +182,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.remux = asyncio.Semaphore(6)
         state_path = state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite")
         app.state.store = Store(state_path)
+        app.state.attempts = Attempts()
         app.state.thumbs = thumbs.open_thumbs(state_path)
         setup_accounts(app.state.store)
         setup_media(app.state.store)
@@ -300,8 +301,7 @@ def create_app(db=CATALOG_DB, state_db=None):
                     continue
                 salt = bytes.fromhex(stored.split(":")[0])
                 if secrets.compare_digest(hash_password(credentials.credentials, salt), stored):
-                    with request.app.state.store.db() as conn:
-                        conn.execute("DELETE FROM auth_limits WHERE scope=?", ("admin:" + peer,))
+                    forgive(request, "admin")
                     return
         raise HTTPException(401, "Acceso de administración requerido")
 
@@ -413,7 +413,7 @@ def create_app(db=CATALOG_DB, state_db=None):
     @app.post("/api/v1/playback/{key}")
     async def playback(key: str, data: Playback, request: Request, credentials: Credentials):
         content_id(key)
-        auth_limit(request, "playback", 60)
+        limit_in_memory(request, "playback", 60)
         if credentials:
             account = device(request, credentials)
             web_session = None
@@ -448,7 +448,7 @@ def create_app(db=CATALOG_DB, state_db=None):
 
     @app.post("/api/v1/preload", status_code=202)
     async def preload(data: Preload, request: Request, credentials: Credentials):
-        auth_limit(request, "preload", 120)
+        limit_in_memory(request, "preload", 120)
         if credentials:
             device(request, credentials)
         else:

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from .accounts import account_context, limit, no_store
+from .accounts import account_context, limit_in_memory, no_store
 from .packed import pack
 from .protected_media import issue_grant, schedule_preload
 from .store import digest
@@ -108,7 +108,7 @@ async def favorites(request: Request):
 @router.post("/favorites")
 async def set_favorite(data: Favorite, request: Request):
     uid = active_viewer(request)
-    limit(request, "channel-favorite", 60)
+    limit_in_memory(request, "channel-favorite", 60)
     app = request.app.state
     key = digest(data.code)
     item = (await channels(app)).get(key)
@@ -157,7 +157,7 @@ async def start(kind: str, key: str, data: Access, request: Request):
         web_session = user["token_hash"]
     elif not user:
         raise HTTPException(401, "Vincula el televisor con un plan activo")
-    limit(request, "playback", 60)
+    limit_in_memory(request, "playback", 60)
     if live:
         item = (await channels(app)).get(key)
         if not item or (web_session and item["restricted"]):
@@ -195,7 +195,7 @@ async def tv_preload(data: TvPreload, request: Request):
     user = app.store.device(token) if scheme.lower() == "bearer" else None
     if not user:
         raise HTTPException(401, "Vincula el televisor con un plan activo")
-    limit(request, "preload", 120)
+    limit_in_memory(request, "preload", 120)
     if data.kind == "live":
         item = (await channels(app)).get(data.item)
         if not item:

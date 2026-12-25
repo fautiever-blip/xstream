@@ -134,6 +134,18 @@ def change(data: Change, request: Request):
         limit(
             request, "pref" if data.kind == "pref" else "pin-" + str(uid), 100 if data.kind == "pref" else 8
         )
+        saved = typed = None
+        if data.kind != "pref":
+            if len(val) != 4 or not val.isascii() or not val.isdigit():
+                raise HTTPException(422, "Escribe cuatro dígitos")
+            with store.db() as db:
+                row = db.execute("SELECT pin FROM tv_options WHERE user_id=?", (uid,)).fetchone()
+            saved = row and row["pin"]
+            if not saved and data.kind == "unlock":
+                raise HTTPException(403, "Primero crea un PIN en Control parental")
+            typed = hash_password(val, bytes.fromhex(saved.split(":")[0]) if saved else None)
+            if saved and not hmac.compare_digest(saved, typed):
+                raise HTTPException(403, "PIN incorrecto")
         with store.db() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO tv_options(user_id) VALUES(?)", (uid,))
@@ -151,21 +163,16 @@ def change(data: Change, request: Request):
                 a[int(val[0])] = val[1]
                 db.execute("UPDATE tv_options SET prefs=? WHERE user_id=?", ("".join(a), uid))
                 return no_store({"message": "Preferencia guardada"})
-            if len(val) != 4 or not val.isascii() or not val.isdigit():
-                raise HTTPException(422, "Escribe cuatro dígitos")
-            if opts["pin"]:
-                salt = bytes.fromhex(opts["pin"].split(":")[0])
-                if not hmac.compare_digest(opts["pin"], hash_password(val, salt)):
-                    raise HTTPException(403, "PIN incorrecto")
+            if opts["pin"] != saved:
+                raise HTTPException(409, "El PIN acaba de cambiar. Inténtalo de nuevo.")
+            if saved:
                 if data.kind == "pin":
                     db.execute("DELETE FROM tv_private WHERE device_id IN (SELECT id FROM devices WHERE user_id=?)", (uid,))
                     db.execute("UPDATE tv_options SET pin=NULL WHERE user_id=?", (uid,))
                     return no_store({"message": "PIN eliminado. Puedes crear otro."})
                 access = tv_media.grant_private(db, user["id"])
                 return no_store({"message": "PIN verificado", "access": access})
-            if data.kind == "unlock":
-                raise HTTPException(403, "Primero crea un PIN en Control parental")
-            db.execute("UPDATE tv_options SET pin=? WHERE user_id=?", (hash_password(val), uid))
+            db.execute("UPDATE tv_options SET pin=? WHERE user_id=?", (typed, uid))
             return no_store({"message": "PIN guardado"})
     if data.kind in ("favorite", "progress"):
         cat = request.app.state.catalog

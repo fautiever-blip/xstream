@@ -3,6 +3,7 @@ import io
 import os
 import re
 import secrets
+import threading
 import time
 from typing import Annotated, Literal
 
@@ -52,6 +53,7 @@ class PairPoll(BaseModel):
 
 
 def hash_password(password, salt=None):
+    """Tarda unos 50 ms a propósito: nunca dentro de una transacción, que retendría la base para todos."""
     salt = salt or secrets.token_bytes(16)
     output = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
     return salt.hex() + ":" + output.hex()
@@ -81,12 +83,43 @@ def client_ip(request):
     return request.client.host if request.client else "unknown"
 
 
+WINDOW = 300
+
+
+class Attempts:
+    """Peticiones de cada dirección en la ventana de cinco minutos en curso. La usan varios hilos."""
+
+    def __init__(self):
+        self._lock, self._window, self._counts = threading.Lock(), 0, {}
+
+    def add(self, key):
+        window = int(time.time()) // WINDOW
+        with self._lock:
+            if self._window != window:
+                self._window, self._counts = window, {}
+            self._counts[key] = self._counts.get(key, 0) + 1
+            return self._counts[key]
+
+    def forget(self, key):
+        with self._lock:
+            self._counts.pop(key, None)
+
+
+def limit_in_memory(request, group, maximum):
+    """Límite sin escribir en disco, para lo que se pide a menudo y no protege cuentas ni claves.
+    Reiniciar la API pone la cuenta a cero."""
+    if request.app.state.attempts.add(group + ":" + client_ip(request)) > maximum:
+        raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
+
+
 def limit(request, group, maximum):
-    now = int(time.time())
-    window = now // 300
+    """Límite de accesos, claves y altas. Cuenta también en la base: reiniciar no regala intentos.
+
+    Quien ya agotó el cupo no pasa de la primera línea, así que insistir no escribe nada."""
+    limit_in_memory(request, group, maximum)
+    window = int(time.time()) // WINDOW
     key = group + ":" + client_ip(request)
-    store = request.app.state.store
-    with store.db(revokes=False) as conn:
+    with request.app.state.store.db(revokes=False) as conn:
         conn.execute("DELETE FROM auth_limits WHERE window < ?", (window - 2,))
         row = conn.execute(
             """INSERT INTO auth_limits VALUES(?,?,1)
@@ -99,19 +132,12 @@ def limit(request, group, maximum):
         raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
 
 
-_seen = {"window": 0}
-
-
-def limit_in_memory(request, group, maximum):
-    """Como ``limit``, sin escribir en disco: para lecturas públicas, que no protegen cuentas."""
-    window = int(time.time()) // 300
-    if _seen["window"] != window:
-        _seen.clear()
-        _seen["window"] = window
+def forgive(request, group):
+    """Olvida los intentos de esta dirección: ha demostrado quién es."""
     key = group + ":" + client_ip(request)
-    _seen[key] = _seen.get(key, 0) + 1
-    if _seen[key] > maximum:
-        raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
+    request.app.state.attempts.forget(key)
+    with request.app.state.store.db(revokes=False) as conn:
+        conn.execute("DELETE FROM auth_limits WHERE scope=?", (key,))
 
 
 @router.post("/accounts/register")
@@ -126,12 +152,13 @@ def register(data: Registration, request: Request):
             raise HTTPException(410, "La promoción no está disponible. Vuelve a escanear el QR.")
         if account_context(request):
             raise HTTPException(409, "La prueba está disponible solo al crear una cuenta nueva.")
+    hashed = hash_password(data.password)
     with request.app.state.store.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM account_logins WHERE username=?", (data.username,)).fetchone():
             raise HTTPException(409, "Ese nombre ya está registrado")
         uid = conn.execute("INSERT INTO users(name,enabled) VALUES(?,?)", (data.username, trial)).lastrowid
-        conn.execute("INSERT INTO account_logins VALUES(?,?,?)", (data.username, uid, hash_password(data.password)))
+        conn.execute("INSERT INTO account_logins VALUES(?,?,?)", (data.username, uid, hashed))
         if trial:
             now = int(time.time())
             end = now + 30 * 86400
@@ -204,12 +231,17 @@ def change_password(data: PasswordUpdate, request: Request):
         raise HTTPException(422, "Elige una clave nueva")
     limit(request, "password", 8)
     with request.app.state.store.db() as conn:
+        saved = conn.execute("SELECT password_hash FROM account_logins WHERE user_id=?", (account["user_id"],)).fetchone()[0]
+    wrong = HTTPException(401, "La contraseña actual no coincide")
+    if not secrets.compare_digest(hash_password(data.current, bytes.fromhex(saved.split(":")[0])), saved):
+        raise wrong
+    hashed = hash_password(data.new)
+    with request.app.state.store.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT password_hash FROM account_logins WHERE user_id=?", (account["user_id"],)).fetchone()
-        salt = bytes.fromhex(row["password_hash"].split(":")[0])
-        if not secrets.compare_digest(hash_password(data.current, salt), row["password_hash"]):
-            raise HTTPException(401, "La contraseña actual no coincide")
-        conn.execute("UPDATE account_logins SET password_hash=? WHERE user_id=?", (hash_password(data.new), account["user_id"]))
+        # Si otra petición la cambió mientras tanto, la que se ha comprobado ya no es la actual.
+        if not conn.execute("UPDATE account_logins SET password_hash=? WHERE user_id=? AND password_hash=?",
+                            (hashed, account["user_id"], saved)).rowcount:
+            raise wrong
         conn.execute("DELETE FROM account_sessions WHERE user_id=?", (account["user_id"],))
         conn.execute("DELETE FROM roku_links WHERE user_id=?", (account["user_id"],))
         conn.execute("UPDATE devices SET enabled=0, token_expires=0 WHERE user_id=?", (account["user_id"],))
@@ -292,14 +324,18 @@ def approve(code: str, request: Request):
 
 @router.post("/roku-links/{code}/poll")
 def poll(code: str, data: PairPoll, request: Request):
-    limit(request, "poll", 1200)
-    now = int(time.time())
+    limit_in_memory(request, "poll", 1200)
+    link = code, digest(data.claim), int(time.time())
     with request.app.state.store.db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT user_id,platform FROM roku_links WHERE code=? AND poll_hash=? AND expires>?",
-            (code, digest(data.claim), now),
-        ).fetchone()
+        def read():
+            return conn.execute(
+                "SELECT user_id,platform FROM roku_links WHERE code=? AND poll_hash=? AND expires>?", link,
+            ).fetchone()
+        row = read()
+        if row and row["user_id"] is not None:
+            # Aprobado: a partir de aquí se escribe. Se vuelve a leer por si otro sondeo lo ha canjeado.
+            conn.execute("BEGIN IMMEDIATE")
+            row = read()
         if row is None:
             raise HTTPException(410, "El QR venció o ya fue utilizado")
         if row["user_id"] is None:
@@ -326,7 +362,7 @@ def signed_in(request):
 
 @router.get("/roku-links/{code}")
 def link_info(code: str, request: Request):
-    limit(request, "link-info", 60)
+    limit_in_memory(request, "link-info", 60)
     with request.app.state.store.db() as conn:
         row = conn.execute("""SELECT platform,expires FROM roku_links
             WHERE code=? AND expires>? AND user_id IS NULL""", (code, int(time.time()))).fetchone()
