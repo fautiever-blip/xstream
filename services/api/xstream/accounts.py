@@ -38,6 +38,10 @@ class Login(BaseModel):
     password: Annotated[str, Field(min_length=8, max_length=128)]
 
 
+class Registration(Login):
+    campaign: Annotated[str, Field(min_length=15, max_length=15, pattern=r"^[a-zA-Z0-9_-]+$")] | None = None
+
+
 class PasswordUpdate(BaseModel):
     current: Annotated[str, Field(min_length=8, max_length=128)]
     new: Annotated[str, Field(min_length=12, max_length=128)]
@@ -111,16 +115,30 @@ def limit_in_memory(request, group, maximum):
 
 
 @router.post("/accounts/register")
-def register(data: Login, request: Request):
+def register(data: Registration, request: Request):
     limit(request, "register", 5)
     if len(data.password) < 10:
         raise HTTPException(422, "Usa al menos 10 caracteres")
+    trial = data.campaign is not None
+    if trial:
+        expected = os.getenv("XSTREAM_FLYER_SHA256", "")
+        if not expected or not secrets.compare_digest(digest(data.campaign), expected):
+            raise HTTPException(410, "La promoción no está disponible. Vuelve a escanear el QR.")
+        if account_context(request):
+            raise HTTPException(409, "La prueba está disponible solo al crear una cuenta nueva.")
     with request.app.state.store.db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM account_logins WHERE username=?", (data.username,)).fetchone():
             raise HTTPException(409, "Ese nombre ya está registrado")
-        uid = conn.execute("INSERT INTO users(name,enabled) VALUES(?,0)", (data.username,)).lastrowid
+        uid = conn.execute("INSERT INTO users(name,enabled) VALUES(?,?)", (data.username, trial)).lastrowid
         conn.execute("INSERT INTO account_logins VALUES(?,?,?)", (data.username, uid, hash_password(data.password)))
+        if trial:
+            now = int(time.time())
+            end = now + 30 * 86400
+            conn.execute("INSERT INTO flyer_trials(user_id,started_at,ends_at) VALUES(?,?,?)", (uid, now, end))
+            conn.execute("""INSERT INTO subscriptions(user_id,plan,expires_on)
+                            VALUES(?, 'Individual', date(?, 'unixepoch'))""", (uid, end))
+            return signed_in_response(conn, uid, data.username, now, end)
     return no_store({"state": "pending_approval"}, 201)
 
 
@@ -134,12 +152,12 @@ def account_context(request, require_plan=False):
         return None
     with request.app.state.store.db() as conn:
         row = conn.execute("""
-            SELECT a.token_hash,a.user_id,l.username,s.plan,s.expires_on,
+            SELECT a.token_hash,a.user_id,l.username,s.plan,s.expires_on,s.trial_until,
                 COALESCE(s.enabled=1 AND (s.expires_on IS NULL OR s.expires_on>=date('now')),0) AS entitled
             FROM account_sessions a
             JOIN users u ON u.id=a.user_id
             JOIN account_logins l ON l.user_id=u.id
-            LEFT JOIN subscriptions s ON s.user_id=u.id
+            LEFT JOIN effective_subscriptions s ON s.user_id=u.id
             WHERE a.token_hash=? AND a.expires>? AND u.enabled=1
         """, (digest(value), int(time.time()))).fetchone()
     if row is None or (require_plan and not row["entitled"]):
@@ -153,7 +171,7 @@ def current_account(request: Request):
     if account is None:
         raise HTTPException(401, "Inicia sesión en Xstream")
     return no_store({"username": account["username"], "entitled": bool(account["entitled"]),
-                     "plan": account["plan"], "expires": account["expires_on"]})
+                     "plan": account["plan"], "expires": account["expires_on"], "trialUntil": account["trial_until"]})
 
 
 @router.get("/accounts/settings")
@@ -216,10 +234,14 @@ def login(data: Login, request: Request):
             raise HTTPException(401, "Usuario o clave incorrectos")
         if not row["enabled"]:
             raise HTTPException(403, "La cuenta está pendiente de activación")
-        value = secrets.token_urlsafe(32)
-        conn.execute("DELETE FROM account_sessions WHERE expires<?", (now,))
-        conn.execute("INSERT INTO account_sessions VALUES(?,?,?)", (digest(value), row["id"], now + SESSION_TTL))
-    response = no_store({"username": data.username})
+        return signed_in_response(conn, row["id"], data.username, now)
+
+
+def signed_in_response(conn, uid, username, now, trial_until=None):
+    value = secrets.token_urlsafe(32)
+    conn.execute("DELETE FROM account_sessions WHERE expires<?", (now,))
+    conn.execute("INSERT INTO account_sessions VALUES(?,?,?)", (digest(value), uid, now + SESSION_TTL))
+    response = no_store({"username": username, "state": "trial", "trialUntil": trial_until}, 201) if trial_until else no_store({"username": username})
     response.set_cookie(COOKIE, value, max_age=SESSION_TTL, path="/",
                         secure=True, httponly=True, samesite="lax")
     return response
@@ -282,7 +304,7 @@ def poll(code: str, data: PairPoll, request: Request):
             raise HTTPException(410, "El QR venció o ya fue utilizado")
         if row["user_id"] is None:
             return no_store({"state": "waiting"})
-        eligible = conn.execute("""SELECT u.id FROM users u JOIN subscriptions s ON s.user_id=u.id
+        eligible = conn.execute("""SELECT u.id FROM users u JOIN effective_subscriptions s ON s.user_id=u.id
              WHERE u.id=? AND u.enabled=1 AND s.enabled=1 AND
              (s.expires_on IS NULL OR s.expires_on>=date('now'))""", (row["user_id"],)).fetchone()
         if not eligible:

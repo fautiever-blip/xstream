@@ -14,6 +14,20 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     user_id INTEGER PRIMARY KEY REFERENCES users(id), plan TEXT NOT NULL,
     expires_on TEXT, enabled INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS flyer_trials (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    started_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, replaced INTEGER NOT NULL DEFAULT 0,
+    CHECK(ends_at=started_at+2592000)
+);
+CREATE VIEW IF NOT EXISTS effective_subscriptions AS
+    SELECT s.user_id, s.plan, s.expires_on, t.ends_at AS trial_until,
+           (s.enabled=1 AND (t.ends_at IS NULL OR t.ends_at>unixepoch())) AS enabled
+      FROM subscriptions s LEFT JOIN flyer_trials t ON t.user_id=s.user_id AND t.replaced=0;
+CREATE TRIGGER IF NOT EXISTS replace_flyer_trial AFTER UPDATE OF plan,expires_on ON subscriptions
+    WHEN NEW.plan IS NOT OLD.plan OR NEW.expires_on IS NOT OLD.expires_on
+    BEGIN
+        UPDATE flyer_trials SET replaced=1 WHERE user_id=NEW.user_id;
+    END;
 CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
     name TEXT NOT NULL, platform TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
@@ -125,7 +139,7 @@ class Store:
                        COALESCE(s.enabled=1 AND (s.expires_on IS NULL OR s.expires_on>=date('now')),0) AS entitled
                 FROM devices d
                 JOIN users u ON d.user_id=u.id
-                JOIN subscriptions s ON d.user_id=s.user_id
+                JOIN effective_subscriptions s ON d.user_id=s.user_id
                 WHERE d.token_hash=? AND (d.token_expires IS NULL OR d.token_expires>unixepoch())
                 AND d.enabled=1 AND u.enabled=1 AND s.enabled=1
                 AND (s.expires_on IS NULL OR s.expires_on>=date('now'))
@@ -223,7 +237,7 @@ class Store:
             active = conn.execute(
                 """SELECT COUNT(*) FROM devices d
                    JOIN users u ON d.user_id=u.id
-                   JOIN subscriptions s ON d.user_id=s.user_id
+                   JOIN effective_subscriptions s ON d.user_id=s.user_id
                    WHERE d.enabled=1 AND u.enabled=1 AND s.enabled=1 AND d.last_seen>=?
                    AND (d.token_expires IS NULL OR d.token_expires>unixepoch())
                    AND (s.expires_on IS NULL OR s.expires_on>=date('now'))""", (now - 120,)

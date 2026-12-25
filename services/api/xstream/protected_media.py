@@ -324,7 +324,7 @@ def checked_grant(request: Request, token: str):
             LEFT JOIN devices d ON g.device_id=d.id
             LEFT JOIN account_sessions a ON g.web_session_hash=a.token_hash
             JOIN users u ON u.id=COALESCE(d.user_id,a.user_id)
-            JOIN subscriptions s ON s.user_id=u.id
+            JOIN effective_subscriptions s ON s.user_id=u.id
             WHERE g.token_hash=? AND g.expires>? AND u.enabled=1 AND s.enabled=1
             AND (s.expires_on IS NULL OR s.expires_on>=date('now'))
             AND (t.private_hash IS NULL OR p.expires>?)
