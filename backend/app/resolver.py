@@ -14,13 +14,14 @@ episodio N>=2 -> ``<contentId>_e<N>``.
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
 import importlib.util
 import sys
 import threading
 import time
 import urllib.parse
-from .media import probe, transport_url
+from .media import probe, start_probe, transport_url
 
 from . import config
 from .catalog import get_catalog
@@ -158,6 +159,22 @@ def _portal_call(endpoint: str, fields: dict, timeout: int):
             ) from e
     raise RuntimeError(f"{endpoint} (anónimo): {str(anon_err)[:200]}") from anon_err
 
+
+# Un hilo más por resolución. asyncio no corre más de 32 a la vez, así que ninguna espera turno.
+_side_calls = ThreadPoolExecutor(max_workers=32, thread_name_prefix="xst-portal")
+
+
+@contextmanager
+def alongside(fn, *args):
+    """Ejecuta ``fn`` a la vez que el bloque. Al salir, también con error, ya ha terminado: así
+    ``RESOLVE_CONCURRENCY`` sigue acotando las llamadas simultáneas a PortalCore."""
+    call = _side_calls.submit(fn, *args)
+    try:
+        yield call
+    finally:
+        wait([call])
+
+
 _resolve_sem: asyncio.Semaphore | None = None
 
 
@@ -282,12 +299,12 @@ def _tracks_from_play(play) -> list[tuple]:
     return out
 
 
-def _http_get(url, headers=None, rng=None, timeout=20, max_bytes=None):
+def _start_get(url, headers=None, rng=None, timeout=20, max_bytes=None):
     h = dict(headers or {})
     h.setdefault("User-Agent", "Ranger/4.9.4-17294ac0")
     if rng:
         h["Range"] = rng
-    return probe(url, h, timeout, max_bytes)
+    return start_probe(url, h, timeout, max_bytes)
 
 
 def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: str) -> dict:
@@ -296,8 +313,7 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
         str((item or {}).get("type")) == "0" and ptype != "movie"
     )
     episode_name = None
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        slb_fut = pool.submit(portal_call, "v14/getSlbInfo", dict(SLB_BEAN), 20)
+    with alongside(portal_call, "v14/getSlbInfo", dict(SLB_BEAN), 20) as slb_fut:
         if series_flag:
             data = portal_call(
                 "v4/getItemData",
@@ -405,17 +421,17 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
         try:
             media_url = transport_url(f"{base}/vod/{media_code}_media.{ext}")
             idxg_url = transport_url(f"{base}/vod/{media_code}_idx.idxg")
-            with ThreadPoolExecutor(max_workers=2) as cdn_pool:
-                probe_fut = cdn_pool.submit(
-                    _http_get, media_url, hdrs, "bytes=0-187", 15, 256
-                )
-                idx_fut = cdn_pool.submit(_http_get, idxg_url, hdrs, None, 20, None)
+            probe_fut = _start_get(media_url, hdrs, "bytes=0-187", 15, 256)
+            idx_fut = _start_get(idxg_url, hdrs, None, 20, None)
+            try:
                 with metrics.timed("vod.probe"):
                     st, head = probe_fut.result()
                 if not head.startswith(b"\x47"):
                     raise RuntimeError("media.ts sin sincronía MPEG-TS")
                 with metrics.timed("vod.index"):
                     st2, idx_raw = idx_fut.result()
+            finally:
+                idx_fut.cancel()  # Si este CDN falla, el siguiente no espera a su índice.
             if len(idx_raw) < 0x62 or idx_raw[4:8] != b"idxg":
                 raise RuntimeError("idxg inválido")
             idx = idxg_mod.parse_idxg(idx_raw)

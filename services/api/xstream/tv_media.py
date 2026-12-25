@@ -59,13 +59,21 @@ async def channels(app):
                 entry = {k: item[k] for k in ("name", "channelCode", "tags", "posterList", "quality") if k in item}
                 entry.update(channelKey=key, restricted=restricted)
                 result[key] = entry
+            # Se separa y se prepara para buscar aquí, una vez por descarga, y no en cada petición.
+            app.guide_lists = {private: [c for c in result.values() if c["restricted"] == private]
+                               for private in (False, True)}
+            app.guide_text = {key: f"{c.get('name')} {c['channelCode']} {c.get('tags')}".casefold()
+                              for key, c in result.items()}
             app.guide, app.guide_until = result, time.monotonic() + 60
     return app.guide
 
 
 async def guide(app, private, offset, size, query=""):
-    items = [c for c in (await channels(app)).values() if c["restricted"] == private
-             and query.casefold() in f"{c.get('name')} {c['channelCode']} {c.get('tags')}".casefold()]
+    await channels(app)
+    items = app.guide_lists[private]
+    if query:
+        query, text = query.casefold(), app.guide_text
+        items = [c for c in items if query in text[c["channelKey"]]]
     return {"total": len(items), "items": items[offset:offset + size]}
 
 
@@ -167,7 +175,7 @@ async def start(kind: str, key: str, data: Access, request: Request):
     if live and result.get("sessionId") != "live_" + item["channelCode"].strip():
         raise HTTPException(502, "El canal no corresponde con la sesión")
     if live and not private:
-        with app.store.db() as db:
+        with app.store.db(revokes=False) as db:
             db.execute("""INSERT INTO live_shelf(user_id,channel,watched) VALUES(?,?,?)
                           ON CONFLICT(user_id,channel) DO UPDATE SET watched=excluded.watched""",
                        (user["user_id"], key, time.time_ns()))

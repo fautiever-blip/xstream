@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from functools import lru_cache
 
 from .tv import (
     BOLD,
@@ -47,6 +48,7 @@ GROUPS = [
 ]
 
 
+@lru_cache(maxsize=8192)  # Cada búsqueda repasa todos los nombres; la guía admite hasta 5.000.
 def plain(s):
     return "".join(
         x

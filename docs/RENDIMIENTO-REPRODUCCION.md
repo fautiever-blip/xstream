@@ -32,7 +32,7 @@ En las tres películas nuevas, la mediana del tiempo de resolución fue de 1,03 
 
 ## Cambios y controles
 
-- La API empieza a preparar la lista de directo o a detectar las pistas de TV tras autorizar la reproducción. Se admiten hasta 12 preparaciones simultáneas. Cada entrega vuelve a verificar cuenta, dispositivo, suscripción y permiso parental cuando corresponde.
+- La API empieza a preparar la lista de directo o a detectar las pistas de TV tras autorizar la reproducción. Se admiten hasta 12 preparaciones simultáneas. Cada entrega comprueba la credencial que abrió el vídeo. La consulta de cuenta, dispositivo, suscripción y permiso parental se reutiliza hasta 15 segundos (`GRANT_SECONDS`) y se descarta en cuanto la API cambia un permiso. Un vencimiento por fecha o un cambio hecho en SQLite desde otro proceso puede tardar ese plazo en aplicarse.
 - El backend aprovecha una sola vez la lista obtenida al resolver el canal, durante menos de un segundo. La lista pasa por las mismas validaciones de origen y reescritura de segmentos. No se guarda en la sesión en disco.
 - La unidad de la API configura `XSTREAM_DIRECT_LIVE=1`. El reproductor recibe la lista de segmentos en la primera URL. Para volver a la lista maestra intermedia se puede poner el valor a 0 y reiniciar la API. Las películas conservan sus pistas de audio.
 - La conversión de películas da prioridad al segmento cero y después prepara los siguientes. Se mantienen resolución, códec de salida, calidad y perfiles de audio. En las muestras, cambiar al ajuste ultrafast aumentó los bytes del primer segmento entre 82 % y 125 %.

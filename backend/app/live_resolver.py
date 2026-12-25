@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import secrets
@@ -21,7 +20,7 @@ from .media import MediaClient, MediaPolicyError, check_url, probe, read_bounded
 
 from . import config
 from .metrics import metrics
-from .resolver import SingleFlight, portal_call, url_expiry
+from .resolver import SingleFlight, alongside, portal_call, url_expiry
 from vendor import portal_live
 
 LIVE_SESSION_PREFIX = "live_"
@@ -42,31 +41,26 @@ def resolve_live(channel_code: str, title: str | None = None) -> dict:
         raise RuntimeError("channelCode vacío")
 
     # 1) Señal actual + CDNs en paralelo (independientes en PortalCore).
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        play_fut = pool.submit(
-            portal_call,
-            "v4/startPlayLive",
-            {"channelCode": code, "columnId": 0, "type": "1"},
-            20,
+    with alongside(
+        portal_call,
+        "v14/getSlbInfo",
+        {
+            "hasPay": "0",
+            "userIdentity": "1",
+            "type": "merge",
+            "appVer": portal_live.LIVE_APP_VERSION,
+            "lang": "es",
+            "encMediaSupported": 1,
+            "liveCodeList": [code],
+            "appParams": "",
+            "reserve1": "02:00:00:00:00:00",
+            "pipFlag": "0",
+        },
+        20,
+    ) as slb_fut:
+        play = portal_call(
+            "v4/startPlayLive", {"channelCode": code, "columnId": 0, "type": "1"}, 20
         )
-        slb_fut = pool.submit(
-            portal_call,
-            "v14/getSlbInfo",
-            {
-                "hasPay": "0",
-                "userIdentity": "1",
-                "type": "merge",
-                "appVer": portal_live.LIVE_APP_VERSION,
-                "lang": "es",
-                "encMediaSupported": 1,
-                "liveCodeList": [code],
-                "appParams": "",
-                "reserve1": "02:00:00:00:00:00",
-                "pipFlag": "0",
-            },
-            20,
-        )
-        play = play_fut.result()
         slb = slb_fut.result()
 
     signal = portal_live.live_signal(play)

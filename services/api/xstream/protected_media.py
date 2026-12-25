@@ -10,13 +10,15 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from . import audio_tracks
-from .accounts import account_context
+from .accounts import COOKIE, account_context
 from .store import digest
 
 router = APIRouter()
 CODE = re.compile(r"[A-Za-z0-9_-]{43}")
 LIVE_ID = re.compile(r"live_[\w .☆+&!\u00a0-]{1,128}")
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+# El reproductor pide un segmento cada 4 s: con un plazo menor casi todos volverían a la base.
+GRANT_SECONDS = 15
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tv_private(
  device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
@@ -233,7 +235,7 @@ def issue_grant(request, result, account, web_session, *, live=False, private=No
         str(result.get("encodeFormat") or "").lower() in ("h265", "hevc")
     )
     hevc_code = secrets.token_urlsafe(32) if is_hevc else None
-    with request.app.state.store.db() as conn:
+    with request.app.state.store.db(revokes=False) as conn:
         conn.execute("DELETE FROM playback_grants WHERE expires < ?", (now,))
         conn.execute(
             "INSERT INTO playback_grants(token_hash,legacy_id,web_session_hash,device_id,expires,codec) VALUES(?,?,?,?,?,?)",
@@ -313,8 +315,20 @@ def schedule_preload(app, *, kind: str, key: str, episode: int = 1, hevc: bool =
 
 
 def checked_grant(request: Request, token: str):
+    """Valida el permiso y la credencial que lo abrió. Recuerda los aciertos ``GRANT_SECONDS``.
+
+    Cerrar sesión, desvincular o desactivar desde la API corta al instante. Ese plazo solo
+    retrasa los vencimientos por fecha y los cambios hechos en la base desde otro proceso."""
     if not CODE.fullmatch(token):
         raise HTTPException(401, "Se requiere una sesión de reproducción")
+    app = request.app.state
+    # La credencial forma parte de la clave: conocer la URL no basta para acertar. La época se
+    # lee antes de consultar: si algo cambia entretanto, lo que se guarde ya nace descartado.
+    key = (app.store.access_epoch, digest("\n".join(
+        (token, request.headers.get("Authorization", ""), request.cookies.get(COOKIE, "")))))
+    known = _lru_get(app, "checked_grants", key, ttl=GRANT_SECONDS)
+    if known is not None:
+        return known
     now = int(time.time())
     with request.app.state.store.db() as conn:
         row = conn.execute("""
@@ -342,10 +356,12 @@ def checked_grant(request: Request, token: str):
         if not device or device["id"] != row["device_id"]:
             raise HTTPException(401, "Reproduce desde el televisor vinculado")
     if row["private_hash"] and row["private_expires"] < now + 300:
-        with request.app.state.store.db() as conn:
+        with request.app.state.store.db(revokes=False) as conn:
             conn.execute("UPDATE tv_private SET expires=? WHERE token_hash=? AND expires<? AND expires>?",
                          (now + 900, row["private_hash"], now + 300, now))
-    return row["legacy_id"], bool(row["live"]), (row["codec"] or "h264")
+    result = row["legacy_id"], bool(row["live"]), (row["codec"] or "h264")
+    _lru_put(app, "checked_grants", key, result, maxlen=1024, ttl=True)
+    return result
 
 
 async def _serve_master(grant: str, request: Request):

@@ -177,6 +177,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.vod_raw_segs = OrderedDict()
         app.state.vod_track_segs = OrderedDict()
         app.state.inflight_media = {}
+        app.state.checked_grants = OrderedDict()
         app.state.audio_tracks = OrderedDict()
         app.state.remux = asyncio.Semaphore(6)
         state_path = state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite")
@@ -400,9 +401,10 @@ def create_app(db=CATALOG_DB, state_db=None):
     ):
         data = await tv_media.guide(request.app.state, False, offset, limit, q)
         fields = ("name", "channelCode", "channelKey", "tags", "posterList", "restricted", "quality")
-        return {"total": data.get("total", 0), "items": [
+        # Ya es JSON: sin JSONResponse, FastAPI recorrería cada campo antes de enviarlo.
+        return JSONResponse({"total": data.get("total", 0), "items": [
             {k: c[k] for k in fields if k in c} for c in data.get("items", [])
-        ]}
+        ]})
 
     @app.post("/api/v1/playback/{key}")
     async def playback(key: str, data: Playback, request: Request, credentials: Credentials):

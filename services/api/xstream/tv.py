@@ -5,6 +5,7 @@ import hmac
 import io
 import os
 import time
+from functools import lru_cache
 from typing import Literal
 
 import qrcode
@@ -265,6 +266,36 @@ def change_action(kind, value=""):
 
 BACK = {"op": "back"}
 LINK = {"op": "link"}
+ARROWS = "left", "right", "up", "down"
+
+
+@lru_cache(maxsize=256)
+def jumps(layout, active):
+    """A qué botón salta cada flecha del mando que no venga ya fijada: al más cercano hacia ese lado.
+
+    Los botones se llaman por su sitio ("key3", "channel0") y no por su contenido, así que las mismas
+    disposiciones se repiten en todas las peticiones y basta con calcular cada una la primera vez."""
+    names = {b[0] for b in layout}
+    others = [b[:5] for b in layout if not b[0].startswith("nav")]
+    result = []
+    for own, x, y, w, h, *fixed in layout:
+        near = {arrow: [] for arrow in ARROWS}
+        for name, xx, yy, ww, hh in others:
+            u, v = xx - x + (ww - w) / 2, yy - y + (hh - h) / 2
+            du, dv, touching = abs(u), abs(v), (h + hh) / 2
+            if u and dv < touching:
+                near["right" if u > 0 else "left"].append((du + dv * 0.6, name))
+            if v and dv >= touching - 2:
+                score = dv + du * 0.6 + (300 if du > (w + ww) / 2 else 0)
+                near["down" if v > 0 else "up"].append((score, name))
+        found = {}
+        for arrow, dest in zip(ARROWS, fixed):
+            if dest in names or dest.startswith("@"):
+                continue
+            target = min(near[arrow])[1] if near[arrow] else active if arrow == "left" else ""
+            found[arrow] = target if target in names else own
+        result.append(found)
+    return result
 
 
 class Screen:
@@ -1213,34 +1244,11 @@ class Screen:
         }
 
     def connect(self):
-        names = {b["id"] for b in self.controls}
-        if self.focus not in names:
+        if self.focus not in {b["id"] for b in self.controls}:
             self.focus = self.controls[0]["id"]
-        for a in self.controls:
-            x, y, w, h = a["box"]
-            for direction, (dx, dy) in {
-                "left": (-1, 0),
-                "right": (1, 0),
-                "up": (0, -1),
-                "down": (0, 1),
-            }.items():
-                dest = a["edges"].get(direction, "")
-                if dest in names or dest.startswith("@"):
-                    continue
-                choices = []
-                for b in self.controls:
-                    if a == b or b["id"].startswith("nav"):
-                        continue
-                    xx, yy, ww, hh = b["box"]
-                    u, v = xx - x + (ww - w) / 2, yy - y + (hh - h) / 2
-                    distance = dx * u + dy * v
-                    across = abs(v if dx else u)
-                    if distance <= 0 or (dx and across >= (h + hh) / 2) or (dy and abs(v) < (h + hh) / 2 - 2):
-                        continue
-                    score = distance + across * 0.6 + (300 if dy and across > (w + ww) / 2 else 0)
-                    choices.append((score, b["id"]))
-                target = min(choices)[1] if choices else getattr(self, "active", "") if dx < 0 else ""
-                a["edges"][direction] = target if target in names else a["id"]
+        layout = tuple((b["id"], *b["box"], *(b["edges"].get(d, "") for d in ARROWS)) for b in self.controls)
+        for b, found in zip(self.controls, jumps(layout, getattr(self, "active", ""))):
+            b["edges"].update(found)
 
 
 @router.post("/view")

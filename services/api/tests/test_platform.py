@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -113,3 +114,75 @@ class PlatformTest(TestCase):
                     assert client.put(f"/api/v1/admin/devices/{device['id']}", headers=admin, json={"enabled": False}).status_code == 204
                     assert client.post("/api/v1/events", headers=auth, json=event).status_code == 401
                     assert client.get("/api/v1/admin/overview", headers=admin).json()["local"]["devicesActive2m"] == 0
+
+
+class LibraryTest(TestCase):
+    """Favoritos e historial piden todas sus fichas al catálogo en una sola consulta."""
+
+    def setUp(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        fixture(folder / "catalog.db")
+        login = {"username": "viewer", "password": "test-fixture-only"}
+        self.enterContext(patch.dict(os.environ, {"XSTREAM_BOOTSTRAP_USERNAME": login["username"],
+                                                  "XSTREAM_BOOTSTRAP_PASSWORD": login["password"]}))
+        self.client = self.enterContext(TestClient(
+            create_app(folder / "catalog.db", folder / "state.db"), base_url="https://testserver"))
+        self.app = self.client.app.state
+        self.tv = {"Authorization": "Bearer " + self.app.store.add_device(1, "Sala", "roku")[1]}
+        self.assertEqual(self.client.post("/api/v1/accounts/login", json=login).status_code, 200)
+        self.now = int(time.time())
+
+    def fill(self, saved, seen):
+        """Sustituye la biblioteca, de lo más reciente a lo más antiguo. ``seen`` va con su posición, de 600 s."""
+        with self.app.store.db() as conn:
+            conn.execute("DELETE FROM account_saved")
+            conn.execute("DELETE FROM account_progress")
+            conn.executemany("INSERT INTO account_saved VALUES(1,?,?)", [(k, self.now - n) for n, k in enumerate(saved)])
+            conn.executemany("INSERT INTO account_progress VALUES(1,?,2,?,600000,?)",
+                             [(k, ms, self.now - n) for n, (k, ms) in enumerate(seen.items())])
+
+    def read(self, path, headers=None):
+        queries = []
+        self.app.catalog._conn.set_trace_callback(queries.append)
+        response = self.client.get("/api/v1/" + path, headers=headers)
+        self.app.catalog._conn.set_trace_callback(None)
+        self.assertEqual((response.status_code, response.headers["content-type"]), (200, "application/json"))
+        self.assertEqual(len(queries), 1, queries)
+        return response.json()
+
+    def items(self, *keys):
+        return [self.app.catalog.get_item(key) for key in keys]
+
+    def test_tv(self):
+        self.assertEqual(self.read("favorites", self.tv), {"ids": [], "items": []})
+        self.assertEqual(self.read("history", self.tv), {"items": []})
+        keys = ["three", "retired", "one"] + [f"old{n}" for n in range(127)]
+        self.fill(keys[:3], dict.fromkeys(keys, 61000))
+        self.assertEqual(self.read("favorites", self.tv), {"ids": keys[:3], "items": self.items("three", "one")})
+        seen = self.read("history", self.tv)["items"]
+        self.assertEqual([row["content_id"] for row in seen], keys[:100])
+        common = {"position_ms": 61000, "duration_ms": 600000, "episode": 2}
+        self.assertEqual(seen[:3], [
+            {"content_id": "three", "title": "Arrival", "program_type": "movie", "updated": self.now} | common,
+            {"content_id": "retired", "title": None, "program_type": None, "updated": self.now - 1} | common,
+            {"content_id": "one", "title": "Dune", "program_type": "movie", "updated": self.now - 2} | common])
+        # El tope es de esa ruta: la pantalla Historial de la TV sigue paginando entera.
+        screen = self.client.post("/api/v1/tv/view", json={"page": "0806", "offset": 110}, headers=self.tv).json()
+        self.assertIn("next", [control["id"] for control in screen["controls"]])
+
+    def test_web(self):
+        self.assertEqual(self.read("accounts/library"), {"list": [], "history": []})
+        old = [f"old{n}" for n in range(130)]
+        # Entran 120 guardados y 24 vistos: "one" es el último de cada lista y "two" ya queda fuera.
+        self.fill([*old[:119], "one", "two"], dict.fromkeys([*old[:23], "one", "two"], 61000))
+        body = self.read("accounts/library")
+        self.assertEqual(body["list"], self.items("one"))
+        self.assertEqual([row["item"] for row in body["history"]], self.items("one"))
+        # Lo oculto y lo retirado no aparece, y lo terminado tampoco sigue en el historial.
+        with self.app.store.db() as conn:
+            conn.execute("INSERT INTO catalog_overrides VALUES('two',0,1)")
+        self.fill(["three", "retired", "two", "one"], {"two": 61000, "retired": 61000, "three": 595000, "one": 61000})
+        self.assertEqual(self.read("accounts/library"), {
+            "list": self.items("three", "one"),
+            "history": [{"item": self.items("one")[0], "time": 61, "duration": 600, "episode": 2,
+                         "updated": (self.now - 3) * 1000}]})

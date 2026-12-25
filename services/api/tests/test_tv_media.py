@@ -2,11 +2,12 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
 
+from xstream import tv_live
 from xstream.main import create_app
 from xstream.store import digest
 
@@ -130,6 +131,63 @@ class TVMedia(TestCase):
         self.assertEqual(self.client.get("/api/v1/tv/share.png?plan=bad").status_code,404)
         self.assertIn("plan2",render("0802")[1])
 
+    def publish(self, *items):
+        """El resolver publica esta guía; se descargará cuando caduque la que haya."""
+        self.client.app.state.upstream._transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"items": [
+            dict(zip(("channelCode", "name", "restricted", "tags"), item)) for item in items]}))
+
+    def codes(self, path="/api/v1/live", **params):
+        guide = self.client.get(path, params=params).json()
+        return guide["total"], [c["channelCode"] for c in guide["items"]]
+
+    def test_guide_pages_and_search(self):
+        self.publish(("c1", "Canal Fútbol", "0", "Live"), ("c2", "Straße TV", "0"), ("c3", "Fútbol privado", "1"),
+                     ("c4", "ESPN", "0", "Fútbol,HD"), ("a/b", "Fútbol sin código válido", "0"), ("c5", None, 0, None),
+                     ("c2", "Straße dos", "0"))
+        for path in ("/api/v1/live", "/api/live"):
+            for params, expected in (
+                ({}, (4, ["c1", "c2", "c4", "c5"])),
+                (dict(limit=2, offset=1), (4, ["c2", "c4"])),
+                (dict(offset=9), (4, [])),
+                (dict(q="FÚTBOL"), (2, ["c1", "c4"])),
+                (dict(q="FÚTBOL", limit=1, offset=1), (2, ["c4"])),
+                (dict(q="strasse DOS"), (1, ["c2"])),
+                (dict(q="C5"), (1, ["c5"])),
+                (dict(q="straße tv"), (0, [])),
+            ):
+                with self.subTest(path=path, **params):
+                    self.assertEqual(self.codes(path, **params), expected)
+
+    def test_guide_refresh(self):
+        self.publish(("c1", "Uno", "0"), ("c2", "Dos", "1"))
+        self.assertEqual(self.codes(), (1, ["c1"]))
+        self.publish(("c1", "Uno", "1"), ("c2", "Dos nuevo", "0"))
+        self.assertEqual(self.codes(), (1, ["c1"]))
+        self.client.app.state.guide_until = 0
+        self.assertEqual(self.codes(), (1, ["c2"]))
+        self.assertEqual(self.codes(q="nuevo"), (1, ["c2"]))
+        self.assertEqual(self.codes(q="uno"), (0, []))
+        self.assertNotIn("Uno", str(self.post("view", dict(client=6, page="0303", q="uno")).json()))
+        self.assertIn("Dos nuevo", str(self.post("view", dict(client=6, page="0303", q="dos")).json()))
+
+    def test_guide_is_prepared_once(self):
+        class Name(str):
+            read = 0
+
+            def __format__(self, spec):
+                Name.read += 1
+                return str(self)
+
+        items = [{"channelCode": f"c{n}", "name": Name(f"Deportes {n}"), "restricted": "0"} for n in range(30)]
+        tv_live.plain.cache_clear()
+        with patch("xstream.tv_media.origin", AsyncMock(return_value={"items": items})):
+            for q in ("", "", "deportes 7", "Deportes 8"):
+                self.assertEqual(self.codes(q=q)[0], 1 if q else 30)
+            self.assertEqual(Name.read, 30)
+            for search in (dict(page="0302", item="sport"), dict(page="0303", q="depor"), dict(page="0303", q="29")):
+                self.assertIn("channel0", str(self.post("view", dict(client=6, **search)).json()))
+            self.assertLess(tv_live.plain.cache_info().misses, 40)
+
     def test_live_ignores_older_edge(self):
         counter = iter([101, 43, 102])
         def edge(req):
@@ -218,6 +276,7 @@ class TVMedia(TestCase):
             self.assertEqual(self.post(route, {}).status_code, 403)
             self.assertEqual(self.post(route, data, self.other).status_code, 403)
             uris.append(self.post(route, data).json()["hlsH264"])
+        self.assertEqual(self.client.get(uris[1], headers=self.tv).status_code, 200)
         self.post("lock", data)
         for uri in uris:
             self.assertEqual(self.client.get(uri, headers=self.tv).status_code, 401)
