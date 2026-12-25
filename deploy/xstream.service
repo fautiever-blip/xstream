@@ -9,8 +9,10 @@ Environment=XSTREAM_STATIC_DIR=/opt/xstream/data/static
 Environment=XSTREAM_PORT=80
 Environment=XSTREAM_TRANSCODE_WORKERS=4
 Environment=XSTREAM_PREFETCH_WORKERS=2
-Environment=XSTREAM_SEGCACHE_MAX_BYTES=21474836480
-Environment=XSTREAM_RAM_SEG_CACHE=256
+Environment=XSTREAM_SEGCACHE_MAX_BYTES=128849018880
+Environment=XSTREAM_RAM_SEG_CACHE=1024
+Environment=XSTREAM_LIVE_RAM_SEG_CACHE=256
+Environment=XSTREAM_SESSION_MAX=500
 Environment=XSTREAM_ALLOW_VIP_FALLBACK=0
 ExecStart=/opt/xstream/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 80 --no-server-header
 Restart=always

@@ -29,6 +29,8 @@ from .sessions import SessionStore
 FFMPEG = config.FFMPEG
 _ENCODER_VERSION = config.ENCODER_VERSION + "-tracks-v1"
 _DISK_WORKERS = 4
+# Con la CPU llena, atender peticiones va antes que convertir.
+_NICE = ("nice", "-n", "10") if os.name == "posix" else ()
 
 
 def _transcode_segment_bytes(in_bytes: bytes, start_sec: float) -> bytes:
@@ -40,7 +42,7 @@ def _transcode_segment_bytes(in_bytes: bytes, start_sec: float) -> bytes:
         with open(in_path, "wb") as f:
             f.write(in_bytes)
         cmd = [
-            FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            *_NICE, FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", in_path,
             "-map", "0:v:0", "-map", "0:a?", "-map", "0:s?", "-c:s", "copy",
             "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main", "-level", "3.1", "-crf", "23", "-threads", "4",
