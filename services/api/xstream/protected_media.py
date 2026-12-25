@@ -388,14 +388,12 @@ async def _serve_master(grant: str, request: Request):
                 languages = await audio_tracks.detect(request.app.state, ref)
         except httpx.HTTPError:
             languages = []
-        if languages:
+        # Un televisor elige el descodificador HEVC por los CODECS de la lista maestra.
+        if len(languages) > 1 or (languages and codec == "hevc" and request.headers.get("authorization")):
             body = audio_tracks.master(f"/api/v1/media/{grant}/track", languages, codec=codec)
             return Response(body, media_type="application/vnd.apple.mpegurl", headers=HEADERS)
-    video_codec = "hvc1.1.6.L93.B0" if codec == "hevc" else "avc1.4d401f"
-    body = ("#EXTM3U\n#EXT-X-VERSION:3\n"
-            f'#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS="{video_codec},mp4a.40.2"\n'
-            f"/api/v1/media/{grant}/index.m3u8\n")
-    return Response(body, media_type="application/vnd.apple.mpegurl", headers=HEADERS)
+    # Con un solo audio no hay nada que elegir: la lista de segmentos ahorra un viaje, como en el directo.
+    return await vod_playlist(request, grant, ref, codec=codec)
 
 
 @router.get("/hls_h264/{grant}.m3u8")

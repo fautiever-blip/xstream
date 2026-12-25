@@ -49,6 +49,12 @@ const label = (track: Track, i: number) =>
   track.lang ||
   track.language ||
   'Pista ' + (i + 1)
+// Con un solo audio no llega una lista de pistas: el idioma lo dice la respuesta de reproducción.
+function onlyAudio(langs: string[] = []) {
+  if (langs.length !== 1 || !/^[a-z]{2,3}$/i.test(langs[0]) || /^und$/i.test(langs[0])) return ''
+  const name = new Intl.DisplayNames('es', { type: 'language' }).of(langs[0]) || ''
+  return name.charAt(0).toUpperCase() + name.slice(1)
+}
 function Player({ v, episode }: { v: Item; episode: number }) {
   const { settings, track, history } = useApp(),
     [quality, setQuality] = useState('720')
@@ -58,6 +64,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
   const video = useRef<Native>(null),
     hls = useRef<Hls | null>(null)
   const [audio, audios] = useState<string[]>([]),
+    [single, setSingle] = useState(''),
     [sub, subs] = useState<string[]>([]),
     [language, choose] = useState(0),
     [subtitle, caption] = useState(-1)
@@ -245,6 +252,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           ac.signal,
         )
         if (ac.signal.aborted) return
+        setSingle(onlyAudio(session.audioLangs))
         const useHevc = Boolean(hevcSupported && session.hls && session.codec === 'hevc')
         activeCodecLabel = useHevc ? 'hevc' : 'h264'
         setActiveCodec(activeCodecLabel)
@@ -327,7 +335,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
           options={
             audio.length
               ? Object.fromEntries(audio.map((name, i) => [i, name]))
-              : { '0': 'Original' }
+              : { '0': single || 'Original' }
           }
         />
         <Select

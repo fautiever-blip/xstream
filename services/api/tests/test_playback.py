@@ -61,8 +61,10 @@ class Security(TestCase):
                 tv = post("playback/one", token=key).json()["hlsH264"]
                 auth = {"Authorization": "Bearer " + key}
                 assert c.get(tv).status_code == 401
-                playlist = c.get(tv, headers=auth).text.splitlines()[-1]
-                segment = c.get(playlist, headers=auth).text.splitlines()[-1]
+                # Un solo audio: la primera respuesta ya es la lista de segmentos.
+                segment = c.get(tv, headers=auth).text.splitlines()[-1]
+                playlist = segment.rsplit("/", 1)[0] + "/index.m3u8"
+                assert c.get(playlist, headers=auth).text == c.get(tv, headers=auth).text
                 assert c.get(segment, headers=auth).content == b"transport"
                 for url in (tv, playlist, segment):
                     assert c.get(url).status_code == 401

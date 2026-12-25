@@ -342,6 +342,36 @@ class TVMedia(TestCase):
             remux.assert_called_once_with(b"transport", ["-map", "0:a:0"])
             split.assert_called_once()
 
+    def test_single_audio_skips_the_master(self):
+        def upstream(req):
+            if req.url.path == "/api/play/demo":
+                return httpx.Response(200, json={"sessionId": "demo", "hls": "/hls/demo.m3u8", "encodeFormat": "h265",
+                                                 "hlsH264": "/hls_h264/demo.m3u8", "audioLangs": ["spa"]})
+            if req.url.path.endswith(".ts"):
+                return httpx.Response(200, content=b"transport")
+            seg = "seg_h264" if "h264" in req.url.path else "seg"
+            return httpx.Response(200, text=f"#EXTM3U\n#EXTINF:4,\n/{seg}/demo/0.ts\n")
+        app = self.client.app.state
+        app.catalog = None
+        app.upstream._transport = httpx.MockTransport(upstream)
+        with patch("xstream.audio_tracks._probe", return_value=["spa"]):
+            tv = self.client.post("/api/v1/playback/demo", json={"hevc": True}, headers=self.tv).json()
+            direct = self.client.get(tv["hlsH264"], headers=self.tv).text
+            self.assertNotIn("STREAM-INF", direct)
+            self.assertEqual(self.client.get(direct.splitlines()[-1], headers=self.tv).content, b"transport")
+            # A TV still needs the codec up front to choose its HEVC decoder.
+            hevc = self.client.get(tv["hls"], headers=self.tv).text
+            self.assertIn("hvc1.1.6.L93.B0", hevc)
+            self.assertIn('LANGUAGE="es"', hevc)
+            self.assertNotIn("/track/", hevc)
+            self.client.post("/api/v1/accounts/login", json={"username": "viewer", "password": "test-fixture-only"})
+            web = self.client.post("/api/v1/playback/demo", json={"hevc": True}).json()
+            self.assertEqual(web["audioLangs"], ["spa"])
+            for uri in (web["hls"], web["hlsH264"]):
+                body = self.client.get(uri).text
+                self.assertNotIn("STREAM-INF", body)
+                self.assertEqual(self.client.get(body.splitlines()[-1]).content, b"transport")
+
     def test_segment_length_is_forwarded(self):
         def upstream(req):
             if req.url.path == "/api/play/demo":
