@@ -6,7 +6,7 @@ La API de la plataforma y el backend de vídeo son servicios diferentes. Las uni
 
 - Instalar `00-xstream-keys.conf` en `/etc/ssh/sshd_config.d/` antes de los ficheros de cloud-init. Verificar una segunda sesión independiente por clave pública antes de cerrar la primera. Comprobar `sshd -t` y la configuración efectiva con `sshd -T`. La contraseña local de emergencia no se modifica.
 - Instalar Fail2ban con el soporte de Python para systemd. Usar `xstream-sshd.local` en `/etc/fail2ban/jail.d/`. El bloqueo usa nftables.
-- La tabla independiente de `/etc/xstream-input.nft` aplica una política de entrada restrictiva a IPv4 e IPv6. En esta máquina el tráfico web de eth0 pasa por NAT desde 80 y 443 a 8088 y 8443. La regla comprueba el puerto original. No abrir directamente los puertos internos. La unidad `xstream-input.service` no vacía reglas ajenas. Preparar una reversión temporizada antes de ajustar la red y cancelarla tras verificar una conexión SSH nueva y el tráfico web.
+- La tabla independiente de `/etc/xstream-input.nft` aplica una política de entrada restrictiva a IPv4 e IPv6. En esta máquina el tráfico web de eth0 pasa por NAT desde 80 y 443 a 8088 y 8443. La regla comprueba el puerto original. No abrir directamente los puertos internos. El tráfico web solo se acepta desde los rangos IPv4 de [Cloudflare](https://www.cloudflare.com/ips/), para que nadie esquive su protección con la IP del servidor. Si Cloudflare publica un rango nuevo, añadirlo aquí y en el Caddyfile; `verify-host.sh` avisa de las diferencias. La unidad `xstream-input.service` no vacía reglas ajenas. Preparar una reversión temporizada antes de ajustar la red y cancelarla tras verificar una conexión SSH nueva y el tráfico web.
 
 ## Red y memoria del sistema
 

@@ -23,9 +23,13 @@ fail2ban-client status sshd >/dev/null
 fail2ban-client get sshd actions | grep -q nftables
 nft --check -f /etc/xstream-input.nft
 rules=$(nft list chain inet xstream_input input)
-for part in 'policy drop' 'tcp dport 22' 'ct original proto-dst 80 ' 'ct original proto-dst 443 '; do
+for part in 'policy drop' 'tcp dport 22' 'ct original proto-dst 80 ip saddr @cloudflare4 ' \
+    'ct original proto-dst 443 ip saddr @cloudflare4 '; do
     grep -Fq "$part" <<<"$rules"
 done
+# Un rango nuevo de Cloudflare que falte aquí dejaría sin servicio a parte de los usuarios.
+diff <(curl --max-time 15 -fsS https://www.cloudflare.com/ips-v4 | grep -oE '[0-9.]+/[0-9]+' | sort) \
+    <(nft list set inet xstream_input cloudflare4 | grep -oE '[0-9.]+/[0-9]+' | sort)
 echo "OK fail2ban and input firewall"
 test "$(ss -Hlnt '( sport = :80 )' | awk '{print $4}')" = '127.0.0.1:80'
 pid=$(systemctl show -p MainPID --value xstream)
