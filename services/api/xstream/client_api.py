@@ -12,7 +12,7 @@ import re
 from . import library
 from .packed import build, pack, packed_json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -21,6 +21,7 @@ router = APIRouter(prefix="/api/v1")
 _bearer = HTTPBearer(auto_error=False)
 
 _NO_STORE = {"Cache-Control": "no-store"}
+_HISTORY_LIMIT = 100  # Los más recientes, como en notificaciones.
 
 
 def _device(request: Request, credentials: HTTPAuthorizationCredentials | None):
@@ -92,8 +93,9 @@ def favorites_list(request: Request, credentials=Depends(_bearer)):
     account = _device(request, credentials)
     cat = _catalog(request)
     ids = library.saved(request.app.state.store, account["user_id"])
-    items = [cat.get_item(c) for c in ids]
-    return {"ids": ids, "items": [i for i in items if i]}
+    found = cat.get_items_raw(ids)
+    items = b",".join(found[i] for i in ids if i in found)
+    return Response(b'{"ids":%b,"items":[%b]}' % (json.dumps(ids).encode(), items), media_type="application/json")
 
 
 @router.post("/favorites/{key}")
@@ -109,10 +111,12 @@ def favorite_toggle(key: str, request: Request, credentials=Depends(_bearer)):
 @router.get("/history")
 def history_list(request: Request, credentials=Depends(_bearer)):
     account = _device(request, credentials)
-    items = []
     cat = _catalog(request)
-    for row in library.history(request.app.state.store, account["user_id"]):
-        item = cat.get_item(row["content"]) or {}
+    rows = library.history(request.app.state.store, account["user_id"], _HISTORY_LIMIT)
+    found = cat.get_items_raw([row["content"] for row in rows])
+    items = []
+    for row in rows:
+        item = json.loads(found.get(row["content"], b"{}"))
         items.append(
             dict(
                 content_id=row["content"],

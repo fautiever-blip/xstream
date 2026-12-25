@@ -420,6 +420,14 @@ class Catalog:
         raw = self.get_item_raw(content_id)
         return json.loads(raw) if raw else None
 
+    def get_items_raw(self, content_ids: list[str]) -> dict[str, bytes]:
+        """Las fichas que existan, por id y en una sola consulta. La lista va como JSON porque
+        SQLite limita el número de parámetros y la de una cuenta no tiene tope."""
+        with self._lock:
+            return dict(self._conn.execute(
+                "SELECT contentId, CAST(item_json AS BLOB) FROM titles "
+                "WHERE contentId IN (SELECT value FROM json_each(?))", (json.dumps(content_ids),)).fetchall())
+
     def private_title(self, key):
         with self._lock:
             return self._conn.execute("SELECT 1 FROM adult_titles WHERE contentId=?", (key,)).fetchone()

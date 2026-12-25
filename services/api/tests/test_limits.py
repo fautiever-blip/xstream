@@ -35,8 +35,11 @@ class Limits(TestCase):
             db.execute("INSERT INTO devices VALUES(1,1,'TV','roku',?,1,NULL)", (digest("test"),))
         db.close()
         store = Store(path)
+        self.addCleanup(store.close)
         with store.db() as db:
             self.assertGreater(db.execute("SELECT token_expires FROM devices").fetchone()[0], 0)
             db.execute("UPDATE devices SET token_expires=1")
-        with Store(path).db() as db:
+        reopened = Store(path)
+        self.addCleanup(reopened.close)
+        with reopened.db() as db:
             self.assertEqual(db.execute("SELECT token_expires FROM devices").fetchone()[0], 1)

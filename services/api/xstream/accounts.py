@@ -82,7 +82,7 @@ def limit(request, group, maximum):
     window = now // 300
     key = group + ":" + client_ip(request)
     store = request.app.state.store
-    with store.db() as conn:
+    with store.db(revokes=False) as conn:
         conn.execute("DELETE FROM auth_limits WHERE window < ?", (window - 2,))
         row = conn.execute(
             """INSERT INTO auth_limits VALUES(?,?,1)

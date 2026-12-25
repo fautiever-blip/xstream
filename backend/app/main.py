@@ -48,7 +48,7 @@ from .live_resolver import (  # noqa: E402
     signed_headers,
     take_playlist,
 )
-from .media import MediaClient, MediaPolicyError, read_bounded  # noqa: E402
+from .media import MediaClient, MediaPolicyError, read_bounded, serve_probes  # noqa: E402
 from .player import Player  # noqa: E402
 from .resolver import (  # noqa: E402
     NotFoundError,
@@ -196,6 +196,7 @@ async def lifespan(app: FastAPI):
     live = get_live()
     print(f"[xuper] live: {live.total} canales", flush=True)
     get_store()
+    serve_probes(get_media())
     yield
     if _player is not None:
         _player.shutdown()

@@ -70,6 +70,7 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._idle = deque()
+        self.access_epoch = object()
         with self.db() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
@@ -92,14 +93,18 @@ class Store:
         return conn
 
     @contextmanager
-    def db(self):
+    def db(self, revokes=True):
         """Presta una conexión abierta. Nadie más la usa hasta que vuelve, así que vale para
-        hilos, tareas async y usos anidados."""
+        hilos, tareas async y usos anidados.
+
+        Toda escritura renueva ``access_epoch`` y descarta así los permisos recordados en memoria.
+        ``revokes=False`` lo evita en las que son frecuentes y no quitan acceso a nadie."""
         try:
             conn = self._idle.pop()
         except IndexError:
             conn = self._connect()
         reusable = False
+        before = conn.total_changes
         try:
             with conn:
                 yield conn
@@ -108,6 +113,9 @@ class Store:
             reusable = not isinstance(exc, sqlite3.Error)
             raise
         finally:
+            # Después de confirmar: quien lea la época nueva ya ve los datos nuevos.
+            if revokes and conn.total_changes != before:
+                self.access_epoch = object()
             if reusable and not conn.in_transaction and len(self._idle) < 16:
                 self._idle.append(conn)
             else:
@@ -139,7 +147,7 @@ class Store:
 
     def save_event(self, device_id, name, startup_ms):
         now = int(time.time())
-        with self.db() as conn:
+        with self.db(revokes=False) as conn:
             conn.execute("BEGIN IMMEDIATE")
             count = conn.execute(
                 "SELECT COUNT(*) FROM events WHERE device_id=? AND ts>=?",

@@ -1,6 +1,7 @@
 """Account library shared by browsers and linked TVs. Legacy rows are imported once."""
+import json
 import time
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from .accounts import signed_in, no_store
 
@@ -33,12 +34,13 @@ def setup_library(store):
             )
 
 
-def saved(store, uid):
+def saved(store, uid, limit=-1):
+    """Lo guardado, de lo más reciente a lo más antiguo. -1 lo devuelve entero."""
     with store.db() as db:
         return [
             r[0]
             for r in db.execute(
-                "SELECT content FROM account_saved WHERE user_id=? ORDER BY created DESC", (uid,)
+                "SELECT content FROM account_saved WHERE user_id=? ORDER BY created DESC LIMIT ?", (uid, limit)
             )
         ]
 
@@ -57,20 +59,21 @@ def save(store, uid, key, present=None):
     return present
 
 
-def history(store, uid):
+def history(store, uid, limit=-1):
+    """Lo visto en 90 días, de lo más reciente a lo más antiguo. -1 lo devuelve entero."""
     with store.db() as db:
         return [
             dict(r)
             for r in db.execute(
                 """SELECT * FROM account_progress WHERE user_id=?
-          AND updated>=? ORDER BY updated DESC""",
-                (uid, int(time.time()) - 90 * 86400),
+          AND updated>=? ORDER BY updated DESC LIMIT ?""",
+                (uid, int(time.time()) - 90 * 86400, limit),
             )
         ]
 
 
 def progress(store, uid, key, episode, pos, duration):
-    with store.db() as db:
+    with store.db(revokes=False) as db:
         db.execute(
             "INSERT OR REPLACE INTO account_progress VALUES(?,?,?,?,?,?)",
             (uid, key, episode, pos, duration, int(time.time())),
@@ -102,23 +105,27 @@ def read_library(request: Request):
         return no_store({"list": [], "history": []})
     with store.db() as db:
         hidden = {r[0] for r in db.execute("SELECT content_id FROM catalog_overrides WHERE hidden=1")}
-    items = [catalog.get_item(k) for k in saved(store, uid)[:120] if k not in hidden]
+    keys = [k for k in saved(store, uid, 120) if k not in hidden]
+    rows = [r for r in history(store, uid, 24) if r["content"] not in hidden]
+    found = catalog.get_items_raw(keys + [r["content"] for r in rows])
     watched = []
-    for row in history(store, uid)[:24]:
-        if row["content"] in hidden:
-            continue
-        item = catalog.get_item(row["content"])
-        if item and row["position_ms"] + 5000 < row["duration_ms"]:
+    for row in rows:
+        if row["content"] in found and row["position_ms"] + 5000 < row["duration_ms"]:
             watched.append(
                 dict(
-                    item=item,
+                    item=json.loads(found[row["content"]]),
                     time=row["position_ms"] / 1000,
                     duration=row["duration_ms"] / 1000,
                     episode=row["episode"],
                     updated=row["updated"] * 1000,
                 )
             )
-    return no_store({"list": [a for a in items if a], "history": watched})
+    # La lista sale con el JSON ya guardado: rehacer 120 fichas cuesta más que leerlas.
+    body = b'{"list":[%b],"history":%b}' % (
+        b",".join(found[k] for k in keys if k in found),
+        json.dumps(watched, ensure_ascii=False, separators=(",", ":")).encode(),
+    )
+    return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
 @router.post("")
