@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from functools import lru_cache
 import importlib.util
 import sys
 import threading
@@ -26,6 +27,7 @@ from .media import probe, start_probe, transport_url
 from . import config
 from .catalog import get_catalog
 from .metrics import metrics
+from .player import DiskCache
 from .sessions import SessionStore
 from vendor import idxg as idxg_mod
 from vendor import portal_client as portal
@@ -299,12 +301,26 @@ def _tracks_from_play(play) -> list[tuple]:
     return out
 
 
-def _start_get(url, headers=None, rng=None, timeout=20, max_bytes=None):
+@lru_cache(maxsize=1)
+def _index_cache() -> DiskCache:
+    """Índices ``.idxg`` ya descargados: unos 256 MB, más de 5000 vídeos."""
+    return DiskCache(config.SEGCACHE_DIR / "indexes", 256 * 1024**2)
+
+
+def _saved_index(name: str) -> dict | None:
+    data = _index_cache().get(name)
+    try:
+        return idxg_mod.parse_idxg(data) if data else None
+    except Exception:  # noqa: BLE001 - dañado en disco: se vuelve a descargar
+        return None
+
+
+def _start_get(url, headers=None, rng=None, timeout=20, max_bytes=None, sized=False):
     h = dict(headers or {})
     h.setdefault("User-Agent", "Ranger/4.9.4-17294ac0")
     if rng:
         h["Range"] = rng
-    return start_probe(url, h, timeout, max_bytes)
+    return start_probe(url, h, timeout, max_bytes, sized)
 
 
 def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: str) -> dict:
@@ -408,6 +424,8 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
     if not cands:
         raise RuntimeError("v14/getSlbInfo no expuso CDN VOD")
 
+    index_name = _index_cache().filename(media_code)
+    saved = _saved_index(index_name)
     last_err = None
     chosen = None
     for pri, base, authq, cdn_id in cands:
@@ -421,20 +439,27 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
         try:
             media_url = transport_url(f"{base}/vod/{media_code}_media.{ext}")
             idxg_url = transport_url(f"{base}/vod/{media_code}_idx.idxg")
-            probe_fut = _start_get(media_url, hdrs, "bytes=0-187", 15, 256)
-            idx_fut = _start_get(idxg_url, hdrs, None, 20, None)
+            probe_fut = _start_get(media_url, hdrs, "bytes=0-187", 15, 256, sized=True)
+            idx_fut = None if saved else _start_get(idxg_url, hdrs, None, 20, None)
             try:
                 with metrics.timed("vod.probe"):
-                    st, head = probe_fut.result()
+                    st, head, size = probe_fut.result()
                 if not head.startswith(b"\x47"):
                     raise RuntimeError("media.ts sin sincronía MPEG-TS")
-                with metrics.timed("vod.index"):
-                    st2, idx_raw = idx_fut.result()
+                idx = saved
+                if idx is None or idx["total_size"] != size:
+                    # Sin índice guardado, o el archivo ya no mide lo que decía.
+                    idx_fut = idx_fut or _start_get(idxg_url, hdrs, None, 20, None)
+                    with metrics.timed("vod.index"):
+                        st2, idx_raw = idx_fut.result()
+                    if len(idx_raw) < 0x62 or idx_raw[4:8] != b"idxg":
+                        raise RuntimeError("idxg inválido")
+                    idx = idxg_mod.parse_idxg(idx_raw)
+                    if idx["total_size"] == size:
+                        _index_cache().put(index_name, idx_raw)
             finally:
-                idx_fut.cancel()  # Si este CDN falla, el siguiente no espera a su índice.
-            if len(idx_raw) < 0x62 or idx_raw[4:8] != b"idxg":
-                raise RuntimeError("idxg inválido")
-            idx = idxg_mod.parse_idxg(idx_raw)
+                if idx_fut:
+                    idx_fut.cancel()  # Si este CDN falla, el siguiente no espera a su índice.
             segs = idxg_mod.segments_from_idxg(idx)
             if not segs:
                 raise RuntimeError("idxg sin segmentos")

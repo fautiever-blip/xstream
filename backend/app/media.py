@@ -105,14 +105,16 @@ def serve_probes(client: MediaClient) -> None:
     _server = client, asyncio.get_running_loop(), threading.get_ident()
 
 
-def start_probe(url, headers, timeout, max_bytes=None) -> Future:
-    """Lanza una sonda desde un hilo del resolver, sin esperarla."""
+def start_probe(url, headers, timeout, max_bytes=None, sized=False) -> Future:
+    """Lanza una sonda desde un hilo del resolver, sin esperarla. Con ``sized`` devuelve también
+    el tamaño del archivo entero."""
     if _server is None:
         raise RuntimeError("Las sondas necesitan el servidor en marcha")
     client, loop, thread = _server
     if threading.get_ident() == thread:
         raise RuntimeError("Esperar una sonda en el bucle del servidor lo bloquearía")
-    return asyncio.run_coroutine_threadsafe(client.probe(url, headers, timeout, max_bytes), loop)
+    call = client.sample if sized else client.probe
+    return asyncio.run_coroutine_threadsafe(call(url, headers, timeout, max_bytes), loop)
 
 
 def probe(url, headers, timeout, max_bytes=None):
@@ -194,19 +196,27 @@ class MediaClient:
         self, url: str, headers: dict | None, timeout: float, max_bytes: int | None = None
     ) -> tuple[int, bytes]:
         """Estado y cuerpo, entero o hasta ``max_bytes``; vacío si el CDN responde con error."""
+        return (await self.sample(url, headers, timeout, max_bytes))[:2]
+
+    async def sample(
+        self, url: str, headers: dict | None, timeout: float, max_bytes: int | None = None
+    ) -> tuple[int, bytes, int | None]:
+        """Como ``probe``, más el tamaño del archivo si el CDN lo dice al servir un rango."""
         async with asyncio.timeout(timeout):
             resp = await self.open_stream(url, headers)
             async with resp:
                 if resp.status not in (200, 206):
-                    return resp.status, b""
+                    return resp.status, b"", None
+                size = resp.headers.get("Content-Range", "").rpartition("/")[2]
+                total = int(size) if size.isdecimal() else None
                 if max_bytes is not None:
                     data = bytearray()
                     async for chunk in resp.content.iter_chunked(max_bytes):
                         data.extend(chunk[: max_bytes - len(data)])
                         if len(data) >= max_bytes:
                             break
-                    return resp.status, bytes(data)
-                return resp.status, await read_bounded(resp, 16 * 1024 * 1024)
+                    return resp.status, bytes(data), total
+                return resp.status, await read_bounded(resp, 16 * 1024 * 1024), total
 
     async def close(self) -> None:
         self._closed = True

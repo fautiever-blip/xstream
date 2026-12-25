@@ -5,12 +5,15 @@ import contextlib
 import io
 import socket
 import struct
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from app import live_resolver, main, media, resolver
+from app.player import DiskCache
 
 TS = b"\x47" * 188
 # Índice de un vídeo de 188 bytes y 4 s con un solo segmento.
@@ -34,6 +37,7 @@ def portal(endpoint, fields, timeout=20):
 class Probes(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.connections, self.requests, self.dropped = 0, [], []
+        self.sizes = {}  # Tamaño que declara el CDN, si no es el real. None: no lo dice.
         # Lo que falta responde 404 y lo que vale None no responde nunca.
         self.files = {"one.example/live/demo.m3u8": b"#EXTM3U\n"}
         for name in ("c1", "c2"):
@@ -42,6 +46,7 @@ class Probes(unittest.IsolatedAsyncioTestCase):
                 self.files[f"{host}/vod/{name}_idx.idxg"] = INDEX
         server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
         self.addCleanup(server.close)
+        self.indexes = DiskCache(Path(self.enterContext(tempfile.TemporaryDirectory())), 10_000)
         origin = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
         for context in (
             patch.dict("os.environ", {"XSTREAM_CDN_DOMAINS": "one.example,two.example",
@@ -50,6 +55,7 @@ class Probes(unittest.IsolatedAsyncioTestCase):
             patch.object(media, "public_socket", lambda info: socket.socket(*info[:3])),
             patch.object(media, "_server", None),
             patch.object(resolver, "portal_call", portal),
+            patch.object(resolver, "_index_cache", lambda: self.indexes),
             patch.object(live_resolver, "portal_call", portal),
         ):
             self.enterContext(context)
@@ -61,7 +67,8 @@ class Probes(unittest.IsolatedAsyncioTestCase):
         self.connections += 1
         with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError, TimeoutError):
             while True:
-                path = (await reader.readuntil(b"\r\n\r\n")).split(b" ")[1].decode().strip("/")
+                head = await reader.readuntil(b"\r\n\r\n")
+                path = head.split(b" ")[1].decode().strip("/")
                 self.requests.append(path)
                 body = self.files.get(path, b"")
                 if body is None:
@@ -69,8 +76,10 @@ class Probes(unittest.IsolatedAsyncioTestCase):
                         await reader.read()
                     self.dropped.append(path)
                     break
-                status = 200 if body else 404
-                writer.write(b"HTTP/1.1 %d -\r\nContent-Length: %d\r\n\r\n" % (status, len(body)) + body)
+                status, size, extra = 200 if body else 404, self.sizes.get(path, len(body)), b""
+                if body and b"\r\nRange:" in head and size is not None:
+                    status, extra = 206, b"Content-Range: bytes 0-%d/%d\r\n" % (len(body) - 1, size)
+                writer.write(b"HTTP/1.1 %d -\r\n%sContent-Length: %d\r\n\r\n" % (status, extra, len(body)) + body)
         writer.close()
 
     async def resolve(self, content):
@@ -100,6 +109,42 @@ class Probes(unittest.IsolatedAsyncioTestCase):
             while not self.dropped:
                 await asyncio.sleep(0.01)
         self.assertEqual(self.dropped, ["one.example/vod/c1_idx.idxg"])
+
+    async def test_saved_index_is_not_downloaded_again(self):
+        first = await self.resolve("c1")
+        self.requests.clear()
+        self.assertEqual((await self.resolve("c1"))["segments"], first["segments"])
+        self.assertEqual(self.requests, ["one.example/vod/c1_media.ts"])
+
+    async def test_saved_index_serves_any_cdn(self):
+        await self.resolve("c1")
+        self.files["one.example/vod/c1_media.ts"] = b"<html>"
+        self.requests.clear()
+        self.assertEqual((await self.resolve("c1"))["mediaUrl"], "https://two.example/vod/c1_media.ts")
+        self.assertEqual(self.requests, ["one.example/vod/c1_media.ts", "two.example/vod/c1_media.ts"])
+
+    async def test_changed_file_replaces_its_index(self):
+        await self.resolve("c1")
+        longer = INDEX.replace(struct.pack(">II", 188, 4000), struct.pack(">II", 376, 9000))
+        self.files["one.example/vod/c1_idx.idxg"] = longer
+        self.sizes["one.example/vod/c1_media.ts"] = 376
+        for downloads in (1, 0):
+            self.requests.clear()
+            segments = (await self.resolve("c1"))["segments"]
+            self.assertEqual(sum(s["size"] for s in segments), 376)
+            self.assertEqual(self.requests.count("one.example/vod/c1_idx.idxg"), downloads)
+
+    async def test_index_is_only_trusted_when_the_size_is_known(self):
+        self.sizes["one.example/vod/c1_media.ts"] = None
+        for _ in range(2):
+            self.requests.clear()
+            await self.resolve("c1")
+            self.assertIn("one.example/vod/c1_idx.idxg", self.requests)
+
+    async def test_damaged_index_is_downloaded_again(self):
+        self.indexes.put(self.indexes.filename("c1"), b"roto")
+        self.assertEqual(len((await self.resolve("c1"))["segments"]), 1)
+        self.assertEqual(self.indexes.get(self.indexes.filename("c1")), INDEX)
 
     async def test_failures_reach_the_calling_thread(self):
         self.files["one.example/vod/mute.ts"] = None
