@@ -38,7 +38,7 @@ const pages = [
   ['tv', 'TV en vivo', 'television-simple'],
   ['lista', 'Mi lista', 'bookmark'],
 ]
-function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
+function Header({ route, scrolled, unread }: { route: string; scrolled: boolean; unread: number }) {
   const { settings, configure } = useApp()
   const [open, set] = useState(false)
   const links = pages.map(([slug, label, icon]) => (
@@ -78,14 +78,14 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
             </a>
             <button
               className="icon bell"
-              aria-label="Notificaciones"
+              aria-label={unread ? 'Notificaciones, ' + unread + ' sin leer' : 'Notificaciones'}
               onClick={() => {
                 set(true)
                 configure({ ...settings, watched: true })
               }}
             >
               <Icon name="bell" size={25} />
-              {!settings.watched && <i />}
+              {(unread > 0 || !settings.watched) && <i />}
             </button>
             <a href="#/perfiles" className="profile" aria-label="Cambiar perfil o abrir Mi cuenta">
               <Avatar index={settings.avatar} />
@@ -113,7 +113,7 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
           </a>
           <a className="news" href="#/avisos" onClick={() => set(false)}>
             <Icon name="bell" size={31} />
-            <span><strong>Avisos de cuenta</strong>Ver los mensajes de tu suscripción.</span>
+            <span><strong>Avisos de cuenta</strong>{unread ? unread + ' sin leer, con las respuestas de soporte.' : 'Mensajes de tu cuenta y respuestas de soporte.'}</span>
             <Icon name="caret-right" />
           </a>
           <a className="news" href="#/cuenta" onClick={() => set(false)}>
@@ -312,7 +312,8 @@ export default function App() {
   const [settings, configure] = useLocal<Settings>('profile', defaults),
     [list, setList] = useState<Item[]>([]),
     [favorites, setFavorites] = useState<string[]>([]),
-    [history, setHistory] = useState<Progress[]>([])
+    [history, setHistory] = useState<Progress[]>([]),
+    [unread, setUnread] = useState(0)
   const [message, show] = useState(''),
     timer = useRef(0)
   // Envíos de progreso fallidos seguidos. Hay uno cada seis segundos de vídeo: un fallo suelto lo
@@ -413,12 +414,14 @@ export default function App() {
         if (res.status === 401) {
           setList([])
           setHistory([])
+          setUnread(0)
           return
         }
         if (!res.ok) return
         const data = await res.json()
         if (!ac.signal.aborted) {
           setList(data.list.map(enrich))
+          setUnread(data.unread ?? 0)
           setHistory(
             data.history.map((p: Progress) => ({ ...p, item: enrich(p.item) })),
           )
@@ -545,7 +548,7 @@ export default function App() {
         track,
       }}
     >
-      <Header route={route} scrolled={scrolled} />
+      <Header route={route} scrolled={scrolled} unread={unread} />
       <main ref={main} onScroll={(e) => change(e.currentTarget.scrollTop > 32)}>
         <div key={route === 'tv' ? 'tv' : path} className="screen">
           {viewerRoutes.includes(viewerRoute) ? (

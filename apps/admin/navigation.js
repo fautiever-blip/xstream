@@ -243,9 +243,8 @@ export function navigate(tab) {
   $('#modal').close()
   const preview =
     demo ||
-    Object.hasOwn(previews, tab) ||
     ![
-      'inicio', 'analytics', 'cambios', 'usuarios', 'dispositivos', 'catalogo', 'peliculas', 'series', 'animados',
+      'inicio', 'analytics', 'cambios', 'usuarios', 'dispositivos', 'soporte', 'catalogo', 'peliculas', 'series', 'animados',
     ].includes(tab)
   $('#preview').innerHTML = preview ? renderBoard(tab, previews[tab], sections) : ''
   if (preview) mountBoard()

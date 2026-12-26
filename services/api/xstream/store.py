@@ -85,6 +85,13 @@ def issue_device(conn, user_id, name, platform):
     return row.lastrowid, token, expiry
 
 
+def add_notice(conn, user_id, title, body, kind=""):
+    now = int(time.time())
+    conn.execute("INSERT INTO notifications(user_id,title,body,kind,created) VALUES(?,?,?,?,?)",
+                 (user_id, title, body, kind, now))
+    conn.execute("DELETE FROM notifications WHERE user_id=? AND created<?", (user_id, now - 90 * 86400))
+
+
 class Store:
     def __init__(self, path):
         self.path = Path(path)
@@ -248,11 +255,12 @@ class Store:
             conn.execute("UPDATE notifications SET read=1 WHERE user_id=?", (user_id,))
 
     def notify(self, user_id, title, body, kind=""):
-        now = int(time.time())
         with self.db() as conn:
-            conn.execute("INSERT INTO notifications(user_id,title,body,kind,created) VALUES(?,?,?,?,?)",
-                         (user_id, title, body, kind, now))
-            conn.execute("DELETE FROM notifications WHERE user_id=? AND created<?", (user_id, now - 90 * 86400))
+            add_notice(conn, user_id, title, body, kind)
+
+    def unread(self, user_id):
+        with self.db() as conn:
+            return conn.execute("SELECT COUNT(*) FROM notifications WHERE user_id=? AND read=0", (user_id,)).fetchone()[0]
 
     def stats(self):
         now = int(time.time())

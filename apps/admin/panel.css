@@ -120,6 +120,9 @@ article,.box,.list>div,#issued,.stream,.poster-edit{background:var(--panel);padd
 #device-key{width:min(100%,380px)}
 .pagination,.actions{display:flex;justify-content:flex-end;gap:12px}
 .pagination,#titles{margin-top:16px}
+blockquote{margin:0;padding-left:16px;border-left:3px solid var(--action);overflow-wrap:anywhere;white-space:pre-line}
+#ticket-list form{display:grid;gap:12px}
+#ticket-list .detail{white-space:pre-line}
 .who{text-align:right;overflow-wrap:anywhere}
 .who strong{font-size:14px;font-weight:600}
 .who small{display:block;margin-top:3px}

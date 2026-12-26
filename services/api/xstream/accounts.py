@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from . import support
 from .store import digest, issue_device
 
 SCHEMA = """
@@ -400,17 +401,15 @@ def forget_tv(request: Request):
     return no_store({"state": "revoked"})
 
 
-class Feedback(BaseModel):
-    message: Annotated[str, Field(min_length=1,max_length=400)]
+class Feedback(support.Context):
+    message: str = Field(default="", max_length=400)
+    reason: str = Field(default="", max_length=60)
 
 
 @router.post("/accounts/feedback")
 def feedback(data: Feedback, request: Request):
     account=signed_in(request)
     limit(request,"feedback",6)
-    if not data.message.strip():
-        raise HTTPException(422,"Escribe un mensaje.")
-    with request.app.state.store.db() as conn:
-        conn.execute("INSERT INTO tv_feedback(user_id,message,created) VALUES(?,?,?)",
-                     (account["user_id"],data.message.strip(),int(time.time())))
+    data.app = support.browser(request.headers.get("user-agent", ""))
+    support.save(request.app.state, account["user_id"], data, reason=data.reason, message=data.message)
     return no_store({"state":"received"})

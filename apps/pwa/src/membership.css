@@ -212,6 +212,8 @@
 .accountSettings article p {
   margin-top: 8px;
   font-size: 15px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 .billing h2:not(:first-child) {
   border-top: 1px solid var(--line);

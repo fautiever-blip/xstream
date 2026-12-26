@@ -39,6 +39,8 @@ Para autorizar o quitar a una persona, edita la política «Administradores de X
 
 «Registro de cambios» enseña cada cambio hecho desde el panel: quién, cuándo y los valores de antes y después. Quién es el correo que confirma Access. Por el túnel SSH no hay correo y así consta. Se guarda en la tabla `admin_changes` de la base de cuentas, junto con el propio cambio, y entra en la copia diaria. No se puede editar ni borrar desde la API. No incluye lecturas, intentos fallidos ni cambios hechos fuera del panel; las entradas al panel se ven en Cloudflare, en Zero Trust → Insights & Logs → Logs.
 
+«Soporte» reúne lo que envían los clientes con «Reportar problema» y «Ayuda y comentarios» en la web, y con «Reportar un problema» en la Ayuda de las teles. Las teles instaladas no necesitan actualizarse: esa pantalla la dibuja la API, que añade el último título que abrió cada una (nunca el del área privada). La respuesta llega como aviso en la web y en la tele.
+
 ## Versión 0.2
 
 La API ampliada escucha en loopback en 8091 bajo `xstream-platform-api-v02`. El proxy la usa para PWA y administración. La versión anterior en 8090 puede conservarse para revertir la actualización.

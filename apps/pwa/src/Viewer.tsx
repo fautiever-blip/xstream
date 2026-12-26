@@ -1,7 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Avatar, Icon, Modal, useApp } from './ui'
 import { defaults, type Settings } from './catalog'
 import { canPlayHevc } from './hls'
+import { call } from './api'
 import { version } from '../package.json'
 import './viewer.css'
 
@@ -617,6 +618,7 @@ export function Viewer({ route, slug, done }: { route: string; slug?: string; do
   )
 }
 
+const reasons = ['No carga', 'Audio/Subtítulos desfasados', 'Mala calidad', 'Episodio incorrecto', 'Otro problema']
 export function Report({
   contentId,
   episode,
@@ -626,84 +628,91 @@ export function Report({
   episode?: number
   title: string
 }) {
-  const [info, show] = useState<{ codec: string; startup_ms: string } | null>(null)
-  const [ticket, submit] = useState('')
-  const reasons = ['No carga', 'Audio/Subtítulos desfasados', 'Mala calidad', 'Episodio incorrecto']
+  const [info, show] = useState<{ codec?: string; startup_ms?: number } | null>(null)
+  const [reason, choose] = useState('')
+  const [state, set] = useState<'' | 'sending' | 'sent'>('')
+  const [error, say] = useState('')
+  function close() {
+    show(null)
+    choose('')
+    set('')
+    say('')
+  }
+  async function send(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const message = String(new FormData(e.currentTarget).get('message'))
+    set('sending')
+    say('')
+    try {
+      await call('accounts/feedback', {
+        reason,
+        message,
+        // Un canal sin clave se identifica por un código que la API no admite: va sin él.
+        content: /^[\w-]{1,128}$/.test(contentId) ? contentId : '',
+        episode,
+        ...info,
+      })
+      set('sent')
+    } catch (e) {
+      set('')
+      say(e instanceof Error ? e.message : 'No se pudo enviar. Inténtalo de nuevo.')
+    }
+  }
   return (
     <>
       <button
         className="viewerReport"
         onClick={() => {
           const data = document.querySelector('video')?.dataset
-          show({ codec: data?.codec || 'Sin detectar', startup_ms: data?.startupMs || 'Sin datos' })
+          show({ codec: data?.codec, startup_ms: Number(data?.startupMs) || undefined })
         }}
       >
         <Icon name="warning-circle" size={19} />
         Reportar problema
       </button>
       {info && (
-        <Modal
-          title="Reportar problema"
-          close={() => {
-            show(null)
-            submit('')
-          }}
-        >
-          <div className="viewerForm">
-            <strong>
-              {title}
-              {episode ? ' · Episodio ' + episode : ''}
-            </strong>
-            <small>
-              contentId · {contentId} / Códec · {info.codec} / Arranque · {info.startup_ms}
-              {info.startup_ms === 'Sin datos' ? '' : ' ms'}
-            </small>
-            {ticket ? (
-              <>
-                <p role="status">
-                  {ticket} · Reporte de prueba preparado para Soporte y Calidad. No se envió al
-                  servidor.
-                </p>
-                <button
-                  className="btn primary"
-                  onClick={() => {
-                    show(null)
-                    submit('')
-                  }}
-                >
-                  Listo
-                </button>
-              </>
-            ) : (
-              <>
-                <p>Elige el problema para simular el envío a Soporte y Calidad.</p>
-                {reasons.map((reason) => (
+        <Modal title="Reportar problema" close={close}>
+          {state === 'sent' ? (
+            <div className="viewerForm">
+              <p role="status">Gracias por avisar. Verás la respuesta en Avisos de cuenta.</p>
+              <button className="btn primary" autoFocus onClick={close}>
+                Listo
+              </button>
+            </div>
+          ) : (
+            <form className="viewerForm" onSubmit={send}>
+              <strong>
+                {title}
+                {episode ? ' · Episodio ' + episode : ''}
+              </strong>
+              <div className="viewerReasons" role="group" aria-label="Qué ocurre">
+                {reasons.map((text) => (
                   <button
+                    type="button"
                     className="btn secondary"
-                    key={reason}
-                    onClick={() => {
-                      const id = 'QC-' + Date.now().toString().slice(-6)
-                      try {
-                        sessionStorage.setItem(
-                          'xs.lastReport',
-                          JSON.stringify({
-                            id,
-                            reason,
-                            contentId,
-                            episode: episode ?? null,
-                            ...info,
-                          }),
-                        )
-                      } catch {}
-                      submit(id + ' · ' + reason)
-                    }}
+                    key={text}
+                    aria-pressed={reason === text}
+                    onClick={() => choose(text)}
                   >
-                    {reason}
+                    {text}
                   </button>
                 ))}
-              </>
-            )}
-          </div>
+              </div>
+              <label>
+                Cuéntanos más (opcional)
+                <textarea name="message" maxLength={400} rows={3} />
+              </label>
+              <small>
+                Enviaremos también el título
+                {info.codec ? ', el códec (' + info.codec + ')' : ''}
+                {info.startup_ms ? ', lo que tardó en arrancar' : ''} y tu navegador.
+              </small>
+              {error && <p role="alert">{error}</p>}
+              <button className="btn primary" disabled={!reason || state === 'sending'}>
+                {state === 'sending' ? 'Enviando…' : 'Enviar reporte'}
+              </button>
+            </form>
+          )}
         </Modal>
       )}
     </>

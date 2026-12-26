@@ -4,6 +4,7 @@ import { home } from './operations.js'
 import { demo, allowed } from './model.js'
 import { setupBoards } from './workspace.js'
 import { changeRow } from './changes.js'
+import { ticketCard } from './support.js'
 
 setupPreview(notify)
 const $ = (selector) => document.querySelector(selector)
@@ -202,6 +203,7 @@ function showTab() {
   for (const section of document.querySelectorAll('.admin-view')) {
     section.hidden = section.id !== (demo ? 'preview' : isCatalog ? 'catalogo' : tab)
   }
+  if (tab === 'soporte' && key) showTickets().catch(error => notify(error.message, true))
   if (tab === 'cambios' && key) showChanges().catch(error => notify(error.message, true))
   if (isCatalog && key) {
     pageOffset = 0
@@ -210,6 +212,51 @@ function showTab() {
     showPage().catch(error => notify(error.message, true))
   }
 }
+let oldestTicket
+async function showTickets(older = false) {
+  const current = key
+  const closed = $('#ticket-state [aria-pressed=true]').value
+  const page = await request('admin/tickets?closed=' + closed + (older ? '&before=' + oldestTicket : ''))
+  if (key !== current || closed !== $('#ticket-state [aria-pressed=true]').value) return
+  oldestTicket = page.items.at(-1)?.id
+  if (snapshot) snapshot.tickets = page.pending
+  const list = $('#ticket-list')
+  if (!older) list.replaceChildren()
+  list.insertAdjacentHTML('beforeend', page.items.map(ticketCard).join(''))
+  if (!list.children.length) list.append(node('p', closed === 'true' ? 'Todavía no hay reportes resueltos.' : 'No hay reportes pendientes.'))
+  $('#ticket-state button').textContent = 'Pendientes' + (page.pending ? ' · ' + page.pending : '')
+  $('#older-tickets').hidden = !page.more
+}
+$('#ticket-state').addEventListener('click', event => {
+  const chosen = event.target.closest('button')
+  if (!chosen) return
+  for (const button of event.currentTarget.children) button.setAttribute('aria-pressed', button === chosen)
+  showTickets().catch(error => notify(error.message, true))
+})
+$('#older-tickets').addEventListener('click', () => showTickets(true).catch(error => notify(error.message, true)))
+async function updateTicket(element, method, path, data, done) {
+  const card = element.closest('[data-ticket]')
+  const buttons = card.querySelectorAll('button')
+  for (const button of buttons) button.disabled = true
+  try {
+    await request('admin/tickets/' + card.dataset.ticket + path, method, data)
+    notify(done)
+    await showTickets()
+  } catch (error) {
+    notify(error.message, true)
+    for (const button of buttons) button.disabled = false
+  }
+}
+$('#ticket-list').addEventListener('submit', event => {
+  event.preventDefault()
+  updateTicket(event.target, 'POST', '/reply', { message: event.target.elements.message.value }, 'Respuesta enviada')
+})
+$('#ticket-list').addEventListener('click', event => {
+  const button = event.target.closest('[data-close]')
+  if (!button) return
+  const closed = button.dataset.close === 'true'
+  updateTicket(button, 'PUT', '', { closed }, closed ? 'Reporte resuelto' : 'Reporte abierto')
+})
 let oldestChange
 async function showChanges(older = false) {
   const current = key
@@ -277,7 +324,7 @@ $('#logout').addEventListener('click', () => {
   key = ''
   snapshot = undefined
   hideKey()
-  for (const id of ['#user-list', '#device-list', '#titles', '#change-list']) $(id).replaceChildren()
+  for (const id of ['#user-list', '#device-list', '#titles', '#change-list', '#ticket-list']) $(id).replaceChildren()
   $('#panel').hidden = true
   $('#logout').hidden = true
   $('#signin').hidden = false

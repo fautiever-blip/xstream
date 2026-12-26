@@ -101,8 +101,9 @@ def read_library(request: Request):
     uid = signed_in(request)["user_id"]
     store = request.app.state.store
     catalog = request.app.state.catalog
+    unread = store.unread(uid)
     if not catalog:
-        return no_store({"list": [], "history": []})
+        return no_store({"list": [], "history": [], "unread": unread})
     with store.db() as db:
         hidden = {r[0] for r in db.execute("SELECT content_id FROM catalog_overrides WHERE hidden=1")}
     keys = [k for k in saved(store, uid, 120) if k not in hidden]
@@ -121,9 +122,10 @@ def read_library(request: Request):
                 )
             )
     # La lista sale con el JSON ya guardado: rehacer 120 fichas cuesta más que leerlas.
-    body = b'{"list":[%b],"history":%b}' % (
+    body = b'{"list":[%b],"history":%b,"unread":%d}' % (
         b",".join(found[k] for k in keys if k in found),
         json.dumps(watched, ensure_ascii=False, separators=(",", ":")).encode(),
+        unread,
     )
     return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
 

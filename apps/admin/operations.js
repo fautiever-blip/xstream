@@ -12,7 +12,8 @@ export function home(data) {
     box('Actividad reciente',
       row(icon('monitor-play'), detail('Dispositivos activos', 'Últimos 2 minutos'), `<b>${esc(data.local.devicesActive2m)}</b>`) +
       row(icon('play'), detail('Reproducciones iniciadas', 'Últimos 30 minutos'), `<b>${esc(data.local.events30m.play_request ?? 0)}</b>`) +
-      row(icon('user-circle'), detail('Cuentas por revisar', 'Usuario o plan inactivo'), `<b>${pending}</b>`),
+      row(icon('user-circle'), detail('Cuentas por revisar', 'Usuario o plan inactivo'), `<b>${pending}</b>`) +
+      row(icon('lifebuoy'), detail('<a href="#soporte">Reportes por responder</a>', 'De la web y las teles'), `<b>${esc(data.tickets)}</b>`),
       link('analytics', 'Analytics')), 'balanced') +
     `<h2 class="subheading">Accesos rápidos</h2><div class="shortcuts">${[
       ['sesiones', 'Sesiones en vivo', 'broadcast'], ['subida', 'Subir vídeo', 'stack-plus'],

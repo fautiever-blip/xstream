@@ -305,6 +305,7 @@ export function AccountSettings({
       const response = await call<{ message: string }>('tv/change', { kind, value })
       await refresh()
       say(response.message)
+      if (kind === 'read') window.dispatchEvent(new Event('accountchange'))
     } catch (e) {
       say(e instanceof Error ? e.message : 'Inténtalo de nuevo.')
     } finally {

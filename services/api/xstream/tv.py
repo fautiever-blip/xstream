@@ -3,6 +3,7 @@ Only data and a closed set of actions travel over HTTPS. Clients own focus, vide
 """
 import hmac
 import io
+import math
 import os
 import time
 from functools import lru_cache
@@ -13,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import library, tv_media
+from . import library, support, tv_media
 from .accounts import account_context, hash_password, limit, no_store
 from .protected_media import schedule_preload
 
@@ -104,6 +105,9 @@ class Change(BaseModel):
     episode: int = Field(default=1, ge=1, le=10000)
     position: int = Field(default=0, ge=0, le=86400)
     duration: int = Field(default=0, ge=0, le=86400)
+    codec: str | None = Field(default=None, max_length=20)
+    startup_ms: int | None = Field(default=None, ge=0, le=600000)
+    app: str | None = Field(default=None, max_length=40)
 
 
 def device(request):
@@ -189,13 +193,11 @@ def change(data: Change, request: Request):
         library.clear(store, uid)
     elif data.kind == "feedback":
         limit(request, "tv-feedback", 6)
-        if not val.strip():
-            raise HTTPException(422, "Escribe tu comentario")
-        with store.db() as db:
-            db.execute(
-                "INSERT INTO tv_feedback(user_id,message,created) VALUES(?,?,?)",
-                (uid, val.strip(), int(time.time())),
-            )
+        context = support.Context(
+            content=data.item, episode=data.episode if "episode" in data.model_fields_set else None,
+            codec=data.codec, startup_ms=data.startup_ms, app=data.app)
+        support.save(request.app.state, uid, context, reason=val, device=user)
+        return no_store({"message": support.SENT})
     return no_store({"message": "Listo"})
 
 
@@ -319,6 +321,7 @@ class Screen:
         self.pin = False
         self.resume = 0
         self.last_episode = 1
+        self.unread = False
         with app.store.db() as db:
             self.hidden = frozenset(
                 x[0] for x in db.execute("SELECT content_id FROM catalog_overrides WHERE hidden=1")
@@ -329,6 +332,8 @@ class Screen:
                 ).fetchone()
                 if opts:
                     self.prefs, self.pin = opts["prefs"], bool(opts["pin"])
+                self.unread = db.execute("SELECT 1 FROM notifications WHERE user_id=? AND read=0 LIMIT 1",
+                                         (account["user_id"],)).fetchone() is not None
                 pos = db.execute(
                     """SELECT position_ms,duration_ms,episode FROM account_progress
                     WHERE user_id=? AND content=? AND updated>=?""",
@@ -452,6 +457,8 @@ class Screen:
             sz = 60 if i == 3 else 42
             self.image(x + (72 - sz) // 2, 122 - sz // 2, sz, sz, ic)
             self.hit("tool" + str(i), x, 86, 186 if i == 0 else 72, 72, go(target), down="@last")
+        if self.unread:
+            self.label(1443, 92, 30, 30, "●", 23, PINK)
         self.label(1143, 86, 125, 72, "Buscar", 29, WHITE, BOLD)
         self.label(1600, 98, 128, 48, "@clock", 36, WHITE, BOLD, "right")
 
@@ -697,7 +704,7 @@ class Screen:
             )
         self.button("space", 132, 774, 252, 72, "Espacio", {"op": "edit", "value": " "})
         self.button("search", 402, 774, 252, 72, "Buscar", self.state("0702", "replace"), "magnifying-glass")
-        self.button("feedback", 132, 888, 522, 75, "Enviar comentarios", go("0705"), "chat-text")
+        self.button("feedback", 132, 888, 522, 75, "Reportar un problema", go("0705"), "chat-text")
         self.title(720, 106, 680, "Resultados" if self.s.q else "Búsquedas populares")
         items, total = self.listing("0202", 10, self.s.offset, self.s.q.strip())
         self.pagination(total, 10, 1340, 96)
@@ -708,6 +715,31 @@ class Screen:
         if not items:
             self.label(720, 390, 903, 72, "Sin resultados. Prueba con otro título.")
         self.focus = "result0" if self.page == "0702" and items else "key0"
+
+    def report(self):
+        """Elegir un motivo lo envía. Lo dibuja el servidor: sirve también en las apps ya instaladas."""
+        sent = False
+        if self.user:
+            with self.app.store.db() as db:
+                sent = support.just_sent(db, self.user["id"])
+        if sent:
+            return self.message("Reporte enviado", "Gracias por avisar. Verás la respuesta en Notificaciones.", BACK, "Cerrar")
+        self.modal("Reportar un problema", 465, 112, 990, 856)
+        if not self.user:
+            self.image(774, 255, 372, 372, "/api/v1/tv/share.png")
+            self.label(510, 645, 900, 87, "Abre Mi cuenta · Ayuda en tu celular.", 29, WHITE, BOLD, "center")
+            self.button("close", 783, 798, 354, 81, "Cerrar", BACK)
+            return
+        content, episode = support.last_watched(self.app, self.user["id"])
+        title, episode = support.describe(self.app, content, episode)
+        about = "Sobre lo último que abriste: " + title + (f" · Episodio {episode}" if episode else "") if title else "¿Qué ha pasado?"
+        self.label(513, 217, 894, 48, about, 27, MUTED)
+        for i, reason in enumerate(support.REASONS):
+            self.button("reason" + str(i), 513, 288 + 93 * i, 543, 78, reason, change_action("feedback", reason))
+        self.image(1110, 288, 297, 297, "/api/v1/tv/share.png")
+        self.label(1095, 600, 327, 138, "Para escribirlo, abre Mi cuenta · Ayuda en tu celular.", 25, MUTED, "DMSans-Medium", "center")
+        self.button("close", 783, 813, 354, 81, "Cerrar", BACK)
+        self.focus = "reason0"
 
     def play(self, ep=1, start=0):
         if not self.user:
@@ -1082,7 +1114,7 @@ class Screen:
                 MUTED,
             )
             if p == "0815":
-                self.button("support", 1002, 762, 690, 81, "Enviar comentarios", go("0705"), "chat-text")
+                self.button("support", 1002, 762, 690, 81, "Reportar un problema", go("0705"), "chat-text")
                 self.focus = "support"
         elif p == "0812":
             self.image(528, 240, 135, 135, "shield-check-active")
@@ -1174,10 +1206,7 @@ class Screen:
         elif p in ("0701", "0702", "0704"):
             self.search()
         elif p == "0705":
-            self.modal("Enviar comentarios", 465, 112, 990, 856)
-            self.image(774, 255, 372, 372, "/api/v1/tv/share.png")
-            self.label(510, 645, 900, 87, "Abre Mi cuenta · Ayuda en tu celular.", 29, WHITE, BOLD, "center")
-            self.button("close", 783, 798, 354, 81, "Cerrar", BACK)
+            self.report()
         elif p.startswith("08"):
             self.account()
         elif p == "1001":
@@ -1186,9 +1215,15 @@ class Screen:
             data = self.app.store.notifications(self.user["user_id"]) if self.user else []
             if not data:
                 self.empty("Todo al día", "Aquí verás los avisos de tu cuenta.")
-            for i, a in enumerate(data[:4]):
-                self.label(528, 222 + 144 * i, 1170, 57, a["title"], 32, WHITE, BOLD)
-                self.label(528, 279 + 144 * i, 1170, 69, a["body"], 27, MUTED)
+            y = 222
+            for a in data:
+                # Una respuesta de soporte puede ocupar varias líneas de unas 78 letras.
+                h = max(69, 36 * math.ceil(len(a["body"] or "") / 78))
+                if y + 57 + h > 846:
+                    break
+                self.label(528, y, 1170, 57, a["title"], 32, WHITE, BOLD)
+                self.label(528, y + 57, 1170, h, a["body"], 27, MUTED)
+                y += 75 + h
             self.button(
                 "read",
                 528,

@@ -30,7 +30,7 @@ from .store import Store, issue_device
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from .packed import build, pack, packed_json
-from . import access, changes, library, thumbs, tv_media
+from . import access, changes, library, support, thumbs, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -209,6 +209,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         with app.state.store.db() as conn:
             conn.executescript(TV_SCHEMA)
             conn.executescript(changes.SCHEMA)
+        support.setup(app.state.store)
         library.setup_library(app.state.store)
         app.state.catalog = Catalog(db) if Path(db).is_file() else None
 
@@ -526,8 +527,10 @@ def create_app(db=CATALOG_DB, state_db=None):
             devices = [dict(r) for r in conn.execute("""
                 SELECT id,user_id,name,platform,enabled,last_seen FROM devices ORDER BY id
             """)]
+            waiting = support.pending(conn)
         return JSONResponse(
-            {"users": users, "devices": devices, "local": store.stats(), "catalog": overrides(request)},
+            {"users": users, "devices": devices, "local": store.stats(), "catalog": overrides(request),
+             "tickets": waiting},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -541,7 +544,23 @@ def create_app(db=CATALOG_DB, state_db=None):
         with request.app.state.store.db() as conn:
             return JSONResponse(changes.recent(conn, before, limit), headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/v1/admin/tickets", dependencies=operator)
+    def ticket_list(request: Request, closed: bool = False, before: Annotated[int | None, Query(ge=1)] = None,
+                    limit: Annotated[int, Query(ge=1, le=100)] = 30):
+        with request.app.state.store.db() as conn:
+            return JSONResponse(support.tickets(conn, closed, before, limit), headers={"Cache-Control": "no-store"})
+
     # Cada cambio lee lo anterior, escribe y se anota en una sola transacción.
+    @app.post("/api/v1/admin/tickets/{key}/reply", status_code=204)
+    def ticket_reply(key: int, data: support.Reply, request: Request, actor: Actor):
+        with request.app.state.store.db(revokes=False) as conn:
+            support.answer(conn, actor, key, data.message)
+
+    @app.put("/api/v1/admin/tickets/{key}", status_code=204)
+    def ticket_state(key: int, data: support.Closing, request: Request, actor: Actor):
+        with request.app.state.store.db(revokes=False) as conn:
+            support.close(conn, actor, key, data.closed)
+
     @app.post("/api/v1/admin/users", status_code=201)
     def create_user(data: UserInput, request: Request, actor: Actor):
         with request.app.state.store.db() as conn:

@@ -171,7 +171,7 @@ class LibraryTest(TestCase):
         self.assertIn("next", [control["id"] for control in screen["controls"]])
 
     def test_web(self):
-        self.assertEqual(self.read("accounts/library"), {"list": [], "history": []})
+        self.assertEqual(self.read("accounts/library"), {"list": [], "history": [], "unread": 0})
         old = [f"old{n}" for n in range(130)]
         # Entran 120 guardados y 24 vistos: "one" es el último de cada lista y "two" ya queda fuera.
         self.fill([*old[:119], "one", "two"], dict.fromkeys([*old[:23], "one", "two"], 61000))
@@ -185,4 +185,5 @@ class LibraryTest(TestCase):
         self.assertEqual(self.read("accounts/library"), {
             "list": self.items("three", "one"),
             "history": [{"item": self.items("one")[0], "time": 61, "duration": 600, "episode": 2,
-                         "updated": (self.now - 3) * 1000}]})
+                         "updated": (self.now - 3) * 1000}],
+            "unread": 0})

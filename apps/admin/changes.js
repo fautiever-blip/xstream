@@ -1,10 +1,10 @@
 // Registro de cambios. Los datos vienen de la API y se escapan aquí.
 import { detail, esc, icon, row } from './ui.js'
 
-const glyphs = { user: 'user-circle', subscription: 'crown', device: 'devices', title: 'film-strip' }
+const glyphs = { user: 'user-circle', subscription: 'crown', device: 'devices', title: 'film-strip', ticket: 'lifebuoy' }
 const fields = {
   name: 'Nombre', enabled: 'Activo', plan: 'Plan', expires_on: 'Vence', user: 'Usuario', platform: 'Plataforma',
-  featured: 'Destacado', hidden: 'Oculto',
+  featured: 'Destacado', hidden: 'Oculto', reply: 'Respuesta',
 }
 const day = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeZone: 'UTC' })
 const moment = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' })
@@ -16,12 +16,13 @@ const show = (field, value) =>
 
 export function describe({ action, label, before, after }) {
   const [thing, verb] = action.split('.')
-  const only = Object.keys(after).join() === 'enabled'
+  const only = ['enabled', 'closed'].includes(Object.keys(after).join())
   const text = {
     user: verb === 'create' ? 'Añadió el usuario' : only ? (after.enabled ? 'Activó el usuario' : 'Desactivó el usuario') : 'Cambió el usuario',
     subscription: !before ? 'Dio una suscripción a' : only ? (after.enabled ? 'Activó la suscripción de' : 'Desactivó la suscripción de') : 'Cambió la suscripción de',
     device: verb === 'create' ? 'Vinculó el dispositivo' : after.enabled ? 'Restauró el acceso de' : 'Revocó el acceso de',
     title: 'Cambió el título',
+    ticket: verb === 'reply' ? 'Respondió a' : after.closed ? 'Dio por resuelto el reporte de' : 'Volvió a abrir el reporte de',
   }[thing] ?? action
   // Lo que ya dice la frase no se repite: el nombre del usuario nuevo, que nace activo o el único interruptor.
   const values = (only && before ? [] : Object.entries(after)).filter(([k, v]) => before || (k !== 'name' && (k !== 'enabled' || !v)))

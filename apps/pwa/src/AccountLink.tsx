@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react'
 import { Icon, Avatar, Loader } from './ui'
+import { call } from './api'
 import './identity.css'
 import { Membership, AccountSettings } from './Membership'
 
@@ -20,26 +21,6 @@ type LinkInfo = { platform: string; expires: number }
 const platform = (s: string) =>
   s === 'android-tv' ? 'Android TV' : s === 'roku' ? 'Roku' : 'Xstream'
 const codeFormat = /^[a-zA-Z0-9_-]{24}$/
-
-async function call<T = unknown>(path: string, body?: object): Promise<T> {
-  const r = await fetch('/api/v1/' + path, {
-    method: body ? 'POST' : 'GET',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  const data = await r.json().catch(() => null)
-  if (!r.ok || !data)
-    throw new Error(
-      typeof data?.detail === 'string'
-        ? data.detail
-        : r.status === 422
-          ? 'Revisa los datos e inténtalo de nuevo.'
-          : 'No se pudo conectar con Xstream.',
-    )
-  return data
-}
 
 function fromQR(value: string) {
   try {
