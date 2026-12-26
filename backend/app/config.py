@@ -91,7 +91,7 @@ LIVE_RAM_SEG_CACHE_MAX = int(os.environ.get("XSTREAM_LIVE_RAM_SEG_CACHE", "64"))
 LIVE_PREFETCH_SEGMENTS = int(os.environ.get("XSTREAM_LIVE_PREFETCH_SEGMENTS", "3"))
 LIVE_SEG_CACHE_TTL = float(os.environ.get("XSTREAM_LIVE_SEG_CACHE_TTL", "25"))
 # Segundos entre canal y canal del repaso que busca los que no tienen señal (0 lo apaga).
-# Con 3 s, la guía entera se recorre en poco más de una hora con una petición suelta cada vez.
+# Con 3 s, la guía entera se recorre en unas dos horas, con un canal suelto cada vez.
 LIVE_CHECK_EVERY = float(os.environ.get("XSTREAM_LIVE_CHECK_EVERY", "3"))
 # Tamaño máximo del caché en disco (bytes).
 SEGCACHE_MAX_BYTES = int(
