@@ -248,13 +248,23 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
   )
 }
 
-export function LivePlayer({ station, stations }: { station: Station; stations: Station[] }) {
+export function LivePlayer({
+  station,
+  stations,
+  all,
+}: {
+  station: Station
+  stations: Station[]
+  all: Station[]
+}) {
   const baseName = (s: Station) =>
     s.name
       .trim()
       .toUpperCase()
       .replace(/\s+(FHD|HD|SD|4K|UHD)$/, '')
-  const alternate = stations.find((s) =>
+  // La señal de respaldo sale de la guía completa: si dependiera del filtro, buscar un canal
+  // cambiaría el respaldo y reiniciaría el directo que se está viendo.
+  const alternate = all.find((s) =>
     s.channelCode !== station.channelCode && s.name !== station.name && baseName(s) === baseName(station))
   const { favorites, favorite } = useApp(),
     saved = favorites.includes(station.channelCode)

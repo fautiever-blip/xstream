@@ -398,7 +398,7 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
   return (
     <div className="wrap page live">
       {error && <Notice retry={() => retry(attempt + 1)}>{error}</Notice>}
-      {current && <LivePlayer station={current} stations={filtered.includes(current)?filtered:playable} />}
+      {current && <LivePlayer station={current} stations={filtered.includes(current)?filtered:playable} all={playable} />}
       {!current && channelId && !favoritesOnly && !busy && !error && (
         <div className="notice">
           <Icon name="warning-circle" />
