@@ -19,6 +19,8 @@ python3 -I /opt/xstream-platform/current/deploy/state_backup.py restore state-AA
 
 Restaurar comprueba la copia, para la API un momento y aparta la base actual en `antes-de-restaurar-…` dentro de la misma carpeta. `systemctl start xstream-state-backup` hace una copia en el momento. Para activarla en un servidor nuevo, crea `/var/backups/xstream` con permisos 700, instala el servicio y el temporizador y ejecuta `systemctl enable --now xstream-state-backup.timer`.
 
+Para tener otra copia fuera del servidor, ejecuta en un PC con Windows y acceso SSH `deploy/descargar-copias.ps1 -Programar`. Cada día a las 22:15 baja a `%USERPROFILE%\xstream-copias` las que falten, o al encender el PC si estaba apagado. Avisa si la más reciente tiene más de tres días. El resultado queda en `registro.txt`. Para usar una de ellas, súbela con `scp` a `/var/backups/xstream` y restáurala como las demás.
+
 ## Panel
 
 Abre [Administración de Xstream](https://ogcorps.com/admin/). Usa una credencial de administración desde el almacén seguro de la organización. El panel conserva la clave en memoria mientras está abierto. Para activar GA4 configura `XSTREAM_GA4_PROPERTY_ID` y `GOOGLE_APPLICATION_CREDENTIALS` en el mismo archivo del entorno y permite al usuario del servicio leer el JSON fuera del repositorio.
