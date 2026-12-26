@@ -915,8 +915,9 @@ sub emitEvent(name, startupMs = -1)
 end sub
 
 sub pingSent(event)
+    ' callApi añade "-serie" al id del nodo. La petición se guarda con el nombre sin ella.
     nodeId = event.GetNode()
-    if nodeId <> "" then m.reqs.Delete(nodeId)
+    m.reqs.Delete(left(nodeId, instr(1, nodeId, "-") - 1))
     if event.getData().status=401
         eraseDevice()
         if m.videoMode then closeVideo()
