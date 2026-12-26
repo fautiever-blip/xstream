@@ -19,6 +19,7 @@ LIVE_ID = re.compile(r"live_[\w .☆+&!\u00a0-]{1,128}")
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 # El reproductor pide un segmento cada 4 s: con un plazo menor casi todos volverían a la base.
 GRANT_SECONDS = 15
+GRANT_TTL = 4 * 3600
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tv_private(
  device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
@@ -247,14 +248,14 @@ def issue_grant(request, result, account, web_session, *, live=False, private=No
         conn.execute("DELETE FROM playback_grants WHERE expires < ?", (now,))
         conn.execute(
             "INSERT INTO playback_grants(token_hash,legacy_id,web_session_hash,device_id,expires,codec) VALUES(?,?,?,?,?,?)",
-            (digest(code), ref, web_session, None if web_session else account["id"], now + 4 * 3600, "h264"),
+            (digest(code), ref, web_session, None if web_session else account["id"], now + GRANT_TTL, "h264"),
         )
         if live or private:
             conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(code), live, private))
         if hevc_code:
             conn.execute(
                 "INSERT INTO playback_grants(token_hash,legacy_id,web_session_hash,device_id,expires,codec) VALUES(?,?,?,?,?,?)",
-                (digest(hevc_code), ref, web_session, None if web_session else account["id"], now + 4 * 3600, "hevc"),
+                (digest(hevc_code), ref, web_session, None if web_session else account["id"], now + GRANT_TTL, "hevc"),
             )
             if private:
                 conn.execute("INSERT INTO tv_playback VALUES(?,?,?)", (digest(hevc_code), False, private))
@@ -336,6 +337,7 @@ def checked_grant(request: Request, token: str):
         (token, request.headers.get("Authorization", ""), request.cookies.get(COOKIE, "")))))
     known = _lru_get(app, "checked_grants", key, ttl=GRANT_SECONDS)
     if known is not None:
+        _lru_put(app, "watching", digest(token), time.time(), maxlen=1024)
         return known
     now = int(time.time())
     with request.app.state.store.db() as conn:
@@ -369,6 +371,7 @@ def checked_grant(request: Request, token: str):
                          (now + 900, row["private_hash"], now + 300, now))
     result = row["legacy_id"], bool(row["live"]), (row["codec"] or "h264")
     _lru_put(app, "checked_grants", key, result, maxlen=1024, ttl=True)
+    _lru_put(app, "watching", digest(token), time.time(), maxlen=1024)
     return result
 
 

@@ -244,7 +244,7 @@ export function navigate(tab) {
   const preview =
     demo ||
     ![
-      'inicio', 'analytics', 'cambios', 'usuarios', 'dispositivos', 'soporte', 'calidad', 'catalogo', 'peliculas', 'series', 'animados',
+      'inicio', 'analytics', 'cambios', 'usuarios', 'dispositivos', 'sesiones', 'soporte', 'calidad', 'catalogo', 'peliculas', 'series', 'animados',
     ].includes(tab)
   $('#preview').innerHTML = preview ? renderBoard(tab, previews[tab], sections) : ''
   if (preview) mountBoard()

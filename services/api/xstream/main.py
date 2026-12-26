@@ -30,7 +30,7 @@ from .store import Store, issue_device
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from .packed import build, pack, packed_json
-from . import access, changes, library, quality, support, thumbs, tv_media
+from . import access, changes, library, quality, sessions, support, thumbs, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -198,6 +198,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.vod_track_segs = OrderedDict()
         app.state.inflight_media = {}
         app.state.checked_grants = OrderedDict()
+        app.state.watching = OrderedDict()
         app.state.audio_tracks = OrderedDict()
         app.state.remux = asyncio.Semaphore(6)
         state_path = state_db or os.getenv("XSTREAM_STATE_DB", "data/admin.sqlite")
@@ -552,6 +553,21 @@ def create_app(db=CATALOG_DB, state_db=None):
             pass
         return JSONResponse(await run_in_threadpool(quality.report, request.app.state, int(days)),
                             headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/admin/sessions", dependencies=operator)
+    async def open_sessions(request: Request):
+        try:
+            await tv_media.channels(request.app.state)
+        except HTTPException:
+            pass
+        with request.app.state.store.db() as conn:
+            return JSONResponse({"watching": sessions.watching(request.app.state, conn), "web": sessions.web(conn)},
+                                headers={"Cache-Control": "no-store"})
+
+    @app.delete("/api/v1/admin/sessions/{key}", status_code=204)
+    def close_session(key: str, request: Request, actor: Actor):
+        with request.app.state.store.db() as conn:
+            sessions.close(conn, actor, key)
 
     @app.get("/api/v1/admin/changes", dependencies=operator)
     def change_log(request: Request, before: Annotated[int | None, Query(ge=1)] = None,

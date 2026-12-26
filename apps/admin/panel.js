@@ -6,6 +6,7 @@ import { setupBoards } from './workspace.js'
 import { changeRow } from './changes.js'
 import { ticketCard } from './support.js'
 import { qualityView } from './quality.js'
+import { sessionsView } from './sessions.js'
 
 setupPreview(notify)
 const $ = (selector) => document.querySelector(selector)
@@ -160,7 +161,9 @@ submit('#login', async (data, form) => {
   $('#logout').hidden = false
   showTab()
   loadFilters().catch(error => notify(error.message, true))
-  timer = setInterval(() => refresh().catch(error => notify(error.message, true)), 30000)
+  timer = setInterval(() => {
+    refresh().then(() => { if (tab === 'sesiones' && key) return showSessions() }).catch(error => notify(error.message, true))
+  }, 30000)
 })
 submit('#user', async (data, form) => {
   await request('admin/users', 'POST', data)
@@ -205,6 +208,7 @@ function showTab() {
     section.hidden = section.id !== (demo ? 'preview' : isCatalog ? 'catalogo' : tab)
   }
   if (tab === 'soporte' && key) showTickets().catch(error => notify(error.message, true))
+  if (tab === 'sesiones' && key) showSessions().catch(error => notify(error.message, true))
   if (tab === 'calidad' && key) showQuality().catch(error => notify(error.message, true))
   if (tab === 'cambios' && key) showChanges().catch(error => notify(error.message, true))
   if (isCatalog && key) {
@@ -214,6 +218,21 @@ function showTab() {
     showPage().catch(error => notify(error.message, true))
   }
 }
+async function showSessions() {
+  const current = key
+  const data = await request('admin/sessions')
+  if (key === current) $('#sesiones').innerHTML = sessionsView(data)
+}
+$('#sesiones').addEventListener('click', async event => {
+  const button = event.target.closest('[data-session]')
+  if (!button) return
+  button.disabled = true
+  try {
+    await request('admin/sessions/' + button.dataset.session, 'DELETE')
+    notify('Sesión cerrada')
+  } catch (error) { notify(error.message, true) }
+  await showSessions().catch(error => notify(error.message, true))
+})
 async function showQuality() {
   const current = key
   const days = $('#quality-days [aria-pressed=true]').value
@@ -339,7 +358,7 @@ $('#logout').addEventListener('click', () => {
   key = ''
   snapshot = undefined
   hideKey()
-  for (const id of ['#user-list', '#device-list', '#titles', '#change-list', '#ticket-list', '#quality-view']) $(id).replaceChildren()
+  for (const id of ['#user-list', '#device-list', '#titles', '#change-list', '#ticket-list', '#quality-view', '#sesiones']) $(id).replaceChildren()
   $('#panel').hidden = true
   $('#logout').hidden = true
   $('#signin').hidden = false

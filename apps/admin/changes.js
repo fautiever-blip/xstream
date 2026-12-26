@@ -1,7 +1,7 @@
 // Registro de cambios. Los datos vienen de la API y se escapan aquí.
 import { detail, esc, icon, row } from './ui.js'
 
-const glyphs = { user: 'user-circle', subscription: 'crown', device: 'devices', title: 'film-strip', ticket: 'lifebuoy' }
+const glyphs = { user: 'user-circle', subscription: 'crown', device: 'devices', title: 'film-strip', ticket: 'lifebuoy', session: 'sign-out' }
 const fields = {
   name: 'Nombre', enabled: 'Activo', plan: 'Plan', expires_on: 'Vence', user: 'Usuario', platform: 'Plataforma',
   featured: 'Destacado', hidden: 'Oculto', reply: 'Respuesta',
@@ -22,6 +22,7 @@ export function describe({ action, label, before, after }) {
     subscription: !before ? 'Dio una suscripción a' : only ? (after.enabled ? 'Activó la suscripción de' : 'Desactivó la suscripción de') : 'Cambió la suscripción de',
     device: verb === 'create' ? 'Vinculó el dispositivo' : after.enabled ? 'Restauró el acceso de' : 'Revocó el acceso de',
     title: 'Cambió el título',
+    session: 'Cerró la sesión web de',
     ticket: verb === 'reply' ? 'Respondió a' : after.closed ? 'Dio por resuelto el reporte de' : 'Volvió a abrir el reporte de',
   }[thing] ?? action
   // Lo que ya dice la frase no se repite: el nombre del usuario nuevo, que nace activo o el único interruptor.

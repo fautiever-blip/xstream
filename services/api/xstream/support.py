@@ -55,18 +55,20 @@ def browser(agent):
     return " · ".join(filter(None, (name, system))) or None
 
 
+def opened(app, ref):
+    """Contenido y episodio de un permiso de reproducción."""
+    if ref.startswith("live_"):
+        return next((key for key, c in getattr(app, "guide", {}).items() if c["channelCode"].strip() == ref[5:]), ""), None
+    content, episode = re.fullmatch(r"(.+?)(?:_e(\d+))?", ref).groups()
+    return content, int(episode) if episode else None
+
+
 def last_watched(app, device_id):
     """Contenido y episodio del último permiso de reproducción de una tele, sin contar el área privada."""
     with app.store.db() as conn:
         row = conn.execute("""SELECT g.legacy_id FROM playback_grants g LEFT JOIN tv_playback t ON t.grant_hash=g.token_hash
             WHERE g.device_id=? AND t.private_hash IS NULL ORDER BY g.expires DESC LIMIT 1""", (device_id,)).fetchone()
-    if not row:
-        return "", None
-    if row[0].startswith("live_"):
-        code = row[0][5:]
-        return next((key for key, c in getattr(app, "guide", {}).items() if c["channelCode"].strip() == code), ""), None
-    content, episode = re.fullmatch(r"(.+?)(?:_e(\d+))?", row[0]).groups()
-    return content, int(episode) if episode else None
+    return opened(app, row[0]) if row else ("", None)
 
 
 def describe(app, content, episode):

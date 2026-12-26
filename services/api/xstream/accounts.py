@@ -3,6 +3,7 @@ import io
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from typing import Annotated, Literal
@@ -23,6 +24,10 @@ CREATE TABLE IF NOT EXISTS account_logins(
 );
 CREATE TABLE IF NOT EXISTS account_sessions(
  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_use(
+ token_hash TEXT PRIMARY KEY REFERENCES account_sessions(token_hash) ON DELETE CASCADE,
+ agent TEXT, seen INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS roku_links(
  code TEXT PRIMARY KEY, poll_hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL,
@@ -172,23 +177,44 @@ def register(data: Registration, request: Request):
 
 COOKIE = "__Host-xstream"
 SESSION_TTL = 30 * 24 * 3600
+SEEN_EVERY = 300
+
+
+def note_use(store, session, agent, now):
+    """Anota el último uso. Si la base está ocupada se deja para otra petición: nadie espera por esto."""
+    try:
+        with store.db(revokes=False) as conn:
+            conn.execute("PRAGMA busy_timeout=0")
+            # Desde la propia sesión: si se acaba de cerrar, no hay nada que anotar.
+            conn.execute("""INSERT INTO session_use SELECT token_hash,?,? FROM account_sessions WHERE token_hash=?
+                            ON CONFLICT(token_hash) DO UPDATE SET agent=excluded.agent, seen=excluded.seen""",
+                         (agent, now, session))
+            conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.OperationalError:
+        pass  # Esa conexión no se vuelve a usar.
 
 
 def account_context(request, require_plan=False):
     value = request.cookies.get(COOKIE, "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
         return None
-    with request.app.state.store.db() as conn:
+    store, now = request.app.state.store, int(time.time())
+    with store.db() as conn:
         row = conn.execute("""
-            SELECT a.token_hash,a.user_id,l.username,s.plan,s.expires_on,s.trial_until,
+            SELECT a.token_hash,a.user_id,l.username,s.plan,s.expires_on,s.trial_until,c.seen,
                 COALESCE(s.enabled=1 AND (s.expires_on IS NULL OR s.expires_on>=date('now')),0) AS entitled
             FROM account_sessions a
+            LEFT JOIN session_use c ON c.token_hash=a.token_hash
             JOIN users u ON u.id=a.user_id
             JOIN account_logins l ON l.user_id=u.id
             LEFT JOIN effective_subscriptions s ON s.user_id=u.id
             WHERE a.token_hash=? AND a.expires>? AND u.enabled=1
-        """, (digest(value), int(time.time()))).fetchone()
-    if row is None or (require_plan and not row["entitled"]):
+        """, (digest(value), now)).fetchone()
+    if row is None:
+        return None
+    if (row["seen"] or 0) < now - SEEN_EVERY:
+        note_use(store, row["token_hash"], support.browser(request.headers.get("user-agent", "")), now)
+    if require_plan and not row["entitled"]:
         return None
     return dict(row)
 
