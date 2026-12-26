@@ -44,18 +44,32 @@ export async function createEngine(
       startFragPrefetch: prefetch,
       startPosition: start > 2 ? start : -1,
       startOnSegmentBoundary: start > 2,
-      maxBufferLength: 12,
-      maxMaxBufferLength: 24,
       backBufferLength: 30,
       lowLatencyMode: false,
       manifestLoadingTimeOut: 10000,
-      fragLoadingTimeOut: 15000,
-      ...(live && {
-        liveSyncDurationCount: 2,
-        liveMaxLatencyDurationCount: 5,
-        maxLiveSyncPlaybackRate: 1.05,
-        liveDurationInfinity: true,
-      }),
+      ...(live
+        ? {
+            maxBufferLength: 12,
+            maxMaxBufferLength: 24,
+            fragLoadingTimeOut: 15000,
+            liveSyncDurationCount: 2,
+            liveMaxLatencyDurationCount: 5,
+            maxLiveSyncPlaybackRate: 1.05,
+            liveDurationInfinity: true,
+          }
+        : {
+            // Un corte de 45 s paró una película con 24 s guardados. Un minuto son unos 8 MB en HEVC.
+            maxBufferLength: 60,
+            maxMaxBufferLength: 60,
+            fragLoadPolicy: {
+              default: {
+                ...Hls.DefaultConfig.fragLoadPolicy.default,
+                maxTimeToFirstByteMs: 15000,
+                // Con la red lenta, cortar a los 15 s un trozo que va llegando obliga a empezarlo otra vez.
+                maxLoadTimeMs: 30000,
+              },
+            },
+          }),
     }),
   }
 }

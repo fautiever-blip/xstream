@@ -43,6 +43,8 @@ type Track = {
 }
 // Cada cuánto llega la posición a la cuenta. También se guarda al pausar, ocultar o cerrar.
 const SAVE_SECONDS = 20
+// Sin respuesta de la red se sigue pidiendo el vídeo este tiempo antes de avisar.
+const PATIENCE_MS = 60_000
 type Native = HTMLVideoElement & { audioTracks?: ArrayLike<Track> }
 const label = (track: Track, i: number) =>
   track.label ||
@@ -177,8 +179,18 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       }
       const { Hls, instance } = engine
       hls.current = instance
+      let lostAt = 0
+      instance.on(Hls.Events.FRAG_LOADED, () => (lostAt = 0))
       instance.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) failed(`${data.details} ${data.response?.code || ''}`)
+        if (!data.fatal) return
+        const reason = `${data.details} ${data.response?.code || ''}`
+        // Sin respuesta, el fallo es de la red: H.264 sale del mismo sitio y pesa casi el doble.
+        if (data.type !== Hls.ErrorTypes.NETWORK_ERROR || data.response?.code) return failed(reason)
+        lostAt ||= performance.now()
+        if (performance.now() - lostAt > PATIENCE_MS) stopped(reason)
+        // Antes de la primera imagen hls.js no recuerda por dónde iba a empezar.
+        else if (instance.levels.length) instance.startLoad(firstFrame ? -1 : instance.config.startPosition)
+        else instance.loadSource(url)
       })
       instance.on(Hls.Events.AUDIO_TRACKS_UPDATED, tracks)
       instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, tracks)
@@ -203,7 +215,10 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       return true
     }
     function failed(reason: unknown) {
-      if (ac.signal.aborted || tryFallback(reason)) return
+      if (!ac.signal.aborted && !tryFallback(reason)) stopped(reason)
+    }
+    function stopped(reason: unknown) {
+      if (ac.signal.aborted) return
       watch.error(reason)
       report('La señal se interrumpió. Renueva la sesión para continuar.')
     }
