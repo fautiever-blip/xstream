@@ -37,7 +37,7 @@ Para montarlo en otro servidor o dominio:
 
 Para autorizar o quitar a una persona, edita la política «Administradores de Xstream» en Access. Si Cloudflare Access no está disponible, entra por SSH con `ssh -N -L 127.0.0.1:18094:127.0.0.1:8094 xstream` y abre `http://127.0.0.1:18094/admin/`: esa vía solo pide la clave del panel.
 
-«Registro de cambios» enseña cada cambio hecho desde el panel: quién, cuándo y los valores de antes y después. Quién es el correo que confirma Access. Por el túnel SSH no hay correo y así consta. Se guarda en la tabla `admin_changes` de la base de cuentas, junto con el propio cambio, y entra en la copia diaria. No se puede editar ni borrar desde la API. No incluye lecturas, intentos fallidos ni cambios hechos fuera del panel; las entradas están en Zero Trust → Logs → Access.
+«Registro de cambios» enseña cada cambio hecho desde el panel: quién, cuándo y los valores de antes y después. Quién es el correo que confirma Access. Por el túnel SSH no hay correo y así consta. Se guarda en la tabla `admin_changes` de la base de cuentas, junto con el propio cambio, y entra en la copia diaria. No se puede editar ni borrar desde la API. No incluye lecturas, intentos fallidos ni cambios hechos fuera del panel; las entradas al panel se ven en Cloudflare, en Zero Trust → Insights & Logs → Logs.
 
 ## Versión 0.2
 
