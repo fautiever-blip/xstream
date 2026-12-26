@@ -30,7 +30,7 @@ from .store import Store, issue_device
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from .packed import build, pack, packed_json
-from . import access, changes, library, support, thumbs, tv_media
+from . import access, changes, library, quality, support, thumbs, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -209,6 +209,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         with app.state.store.db() as conn:
             conn.executescript(TV_SCHEMA)
             conn.executescript(changes.SCHEMA)
+            conn.executescript(quality.SCHEMA)
         support.setup(app.state.store)
         library.setup_library(app.state.store)
         app.state.catalog = Catalog(db) if Path(db).is_file() else None
@@ -462,15 +463,18 @@ def create_app(db=CATALOG_DB, state_db=None):
                 raise HTTPException(400, "Este título no tiene episodios")
             if data.episode > 1 and str(count or "").isdigit() and data.episode > int(count):
                 raise HTTPException(400, "El episodio no está disponible")
-        try:
-            session = await legacy(request, f"/api/play/{key}", "POST", {
-                "quality": "720", "episode": data.episode, "force": int(data.retry), "hevc": int(data.hevc),
-            })
-        except HTTPException as exc:
-            if exc.status_code != 502:
-                raise
-            raise HTTPException(503, "El proveedor no pudo preparar este título en HD. Inténtalo otra vez.") from exc
-        result = issue_grant(request, session, account, web_session, hevc=data.hevc)
+        tv = None if web_session else account["id"]
+        with quality.attempt(request.app.state, tv, key, data.episode) as play:
+            try:
+                session = await legacy(request, f"/api/play/{key}", "POST", {
+                    "quality": "720", "episode": data.episode, "force": int(data.retry), "hevc": int(data.hevc),
+                })
+            except HTTPException as exc:
+                if exc.status_code != 502:
+                    raise
+                raise HTTPException(503, "El proveedor no pudo preparar este título en HD. Inténtalo otra vez.") from exc
+            result = issue_grant(request, session, account, web_session, hevc=data.hevc)
+            play["codec"] = result["codec"]
         return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 
     @app.post("/api/v1/preload", status_code=202)
@@ -501,6 +505,8 @@ def create_app(db=CATALOG_DB, state_db=None):
     def event(data: Event, request: Request, account=Depends(device)):
         if not request.app.state.store.save_event(account["id"], data.name, data.startup_ms):
             raise HTTPException(429, "Demasiados eventos")
+        if data.name in ("first_frame", "play_error"):
+            quality.mark(request.app.state.store, account["id"], data.name, data.startup_ms)
         return Response(status_code=204)
 
     @app.post("/api/v1/events/web", status_code=204)
@@ -537,6 +543,15 @@ def create_app(db=CATALOG_DB, state_db=None):
     @app.get("/api/v1/admin/analytics", dependencies=operator)
     def analytics():
         return JSONResponse(realtime(), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/admin/quality", dependencies=operator)
+    async def playback_quality(request: Request, days: Literal["1", "7", "30"] = "7"):
+        try:  # Sin la guía se ve lo mismo, pero sin el nombre de los canales que abrió la web.
+            await tv_media.channels(request.app.state)
+        except HTTPException:
+            pass
+        return JSONResponse(await run_in_threadpool(quality.report, request.app.state, int(days)),
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/admin/changes", dependencies=operator)
     def change_log(request: Request, before: Annotated[int | None, Query(ge=1)] = None,

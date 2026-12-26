@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from . import quality
 from .accounts import account_context, limit_in_memory, no_store
 from .packed import pack
 from .protected_media import issue_grant, schedule_preload
@@ -176,16 +177,19 @@ async def start(kind: str, key: str, data: Access, request: Request):
             hidden = db.execute("SELECT 1 FROM catalog_overrides WHERE content_id=? AND hidden=1", (key,)).fetchone()
         if hidden or not app.catalog or not app.catalog.private_title(key):
             raise HTTPException(404, "Título no disponible")
-    result = await origin(app, path, "POST")
-    if live and result.get("sessionId") != "live_" + item["channelCode"].strip():
-        raise HTTPException(502, "El canal no corresponde con la sesión")
+    with quality.attempt(app, None if web_session else user["id"], key, live=live) as play:
+        result = await origin(app, path, "POST")
+        if live and result.get("sessionId") != "live_" + item["channelCode"].strip():
+            raise HTTPException(502, "El canal no corresponde con la sesión")
+        grant = issue_grant(request, result, user, web_session, live=live,
+                            private=digest(data.access) if private else None, hevc=data.hevc)
+        play["codec"] = grant["codec"]
     if live and not private:
         with app.store.db(revokes=False) as db:
             db.execute("""INSERT INTO live_shelf(user_id,channel,watched) VALUES(?,?,?)
                           ON CONFLICT(user_id,channel) DO UPDATE SET watched=excluded.watched""",
                        (user["user_id"], key, time.time_ns()))
-    return no_store(issue_grant(request, result, user, web_session, live=live,
-                                private=digest(data.access) if private else None, hevc=data.hevc))
+    return no_store(grant)
 
 
 @router.post("/preload", status_code=202)

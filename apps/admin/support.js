@@ -1,10 +1,10 @@
 // Bandeja de soporte. Los datos vienen de la API y se escapan aquí.
 import { box, detail, esc, icon, label, line, row } from './ui.js'
 
-const platforms = { web: 'Web', roku: 'Roku', 'android-tv': 'Android TV', tizen: 'Samsung', webos: 'LG' }
+export const platforms = { web: 'Web', roku: 'Roku', 'android-tv': 'Android TV', tizen: 'Samsung', webos: 'LG' }
 const moment = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' })
-const seconds = new Intl.NumberFormat('es', { maximumFractionDigits: 1 })
-const when = (ts) => moment.format(ts * 1000)
+export const seconds = new Intl.NumberFormat('es', { maximumFractionDigits: 1 })
+export const when = (ts) => moment.format(ts * 1000)
 
 export function ticketCard(t) {
   const context = [

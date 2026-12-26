@@ -5,6 +5,7 @@ import { demo, allowed } from './model.js'
 import { setupBoards } from './workspace.js'
 import { changeRow } from './changes.js'
 import { ticketCard } from './support.js'
+import { qualityView } from './quality.js'
 
 setupPreview(notify)
 const $ = (selector) => document.querySelector(selector)
@@ -204,6 +205,7 @@ function showTab() {
     section.hidden = section.id !== (demo ? 'preview' : isCatalog ? 'catalogo' : tab)
   }
   if (tab === 'soporte' && key) showTickets().catch(error => notify(error.message, true))
+  if (tab === 'calidad' && key) showQuality().catch(error => notify(error.message, true))
   if (tab === 'cambios' && key) showChanges().catch(error => notify(error.message, true))
   if (isCatalog && key) {
     pageOffset = 0
@@ -212,6 +214,19 @@ function showTab() {
     showPage().catch(error => notify(error.message, true))
   }
 }
+async function showQuality() {
+  const current = key
+  const days = $('#quality-days [aria-pressed=true]').value
+  const report = await request('admin/quality?days=' + days)
+  if (key !== current || days !== $('#quality-days [aria-pressed=true]').value) return
+  $('#quality-view').innerHTML = qualityView(report)
+}
+$('#quality-days').addEventListener('click', event => {
+  const chosen = event.target.closest('button')
+  if (!chosen) return
+  for (const button of event.currentTarget.children) button.setAttribute('aria-pressed', button === chosen)
+  showQuality().catch(error => notify(error.message, true))
+})
 let oldestTicket
 async function showTickets(older = false) {
   const current = key
@@ -324,7 +339,7 @@ $('#logout').addEventListener('click', () => {
   key = ''
   snapshot = undefined
   hideKey()
-  for (const id of ['#user-list', '#device-list', '#titles', '#change-list', '#ticket-list']) $(id).replaceChildren()
+  for (const id of ['#user-list', '#device-list', '#titles', '#change-list', '#ticket-list', '#quality-view']) $(id).replaceChildren()
   $('#panel').hidden = true
   $('#logout').hidden = true
   $('#signin').hidden = false
