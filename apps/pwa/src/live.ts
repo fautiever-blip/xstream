@@ -79,6 +79,7 @@ export async function loadGuide(signal: AbortSignal, cached?: Cached) {
       url: fromApi || linked,
       preview: Boolean(linked && source?.localOnly),
       description: (linked && source?.description) || c.description,
+      off: c.off,
     })
   }
   // Independently configured public broadcasts can remain available during a guide outage.

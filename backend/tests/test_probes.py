@@ -34,7 +34,9 @@ def portal(endpoint, fields, timeout=20):
     return {"episodeList": [{"totalMovieList": [{"quality": "720p", "movieList": [track]}]}]}
 
 
-class Probes(unittest.IsolatedAsyncioTestCase):
+class Cdn(unittest.IsolatedAsyncioTestCase):
+    """Un CDN falso en 127.0.0.1 con dos nombres permitidos, one.example y two.example."""
+
     async def asyncSetUp(self):
         self.connections, self.requests, self.dropped = 0, [], []
         self.sizes = {}  # Tamaño que declara el CDN, si no es el real. None: no lo dice.
@@ -82,6 +84,8 @@ class Probes(unittest.IsolatedAsyncioTestCase):
                 writer.write(b"HTTP/1.1 %d -\r\n%sContent-Length: %d\r\n\r\n" % (status, extra, len(body)) + body)
         writer.close()
 
+
+class Probes(Cdn):
     async def resolve(self, content):
         async with asyncio.timeout(5):
             return await asyncio.to_thread(

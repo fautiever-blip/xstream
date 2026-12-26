@@ -80,12 +80,17 @@ def draw_guide(v):
             }
     by_key = {c["channelKey"]: c for c in source}
     keys = list(by_key)
-    numbers = {key: i + 1 for i, key in enumerate(keys)}
+    numbers = v.app.guide_numbers
     recent = sorted(
         (k for k in keys if k in shelf and shelf[k][1]), key=lambda k: -shelf[k][1]
     )
     favorites = {k for k in keys if k in shelf and shelf[k][0]}
-    current = v.s.tuned if v.s.tuned in by_key else (recent or keys)[0]
+    # La portada abre sola este canal: mejor uno que se vea que el último, si se quedó sin señal.
+    current = (
+        v.s.tuned
+        if v.s.tuned in by_key
+        else next((k for k in recent + keys if "off" not in by_key[k]), (recent or keys)[0])
+    )
     group = "all" if home or search else v.s.item or "all"
     if search:
         needle = plain(v.s.q.strip())
@@ -298,6 +303,7 @@ def draw_guide(v):
         )
     for i, key in enumerate(visible):
         c = by_key[key]
+        off = "off" in c
         selected = current == key
         yy = y + i * step
         v.rect(x, yy, width, step - 11, WINE if selected else "25252D")
@@ -318,13 +324,25 @@ def draw_guide(v):
         v.label(
             x + 154,
             yy,
-            width - 192,
+            width - (322 if off else 192),
             step - 11,
             c["name"].strip(),
             23 if home else 27,
-            WHITE,
+            MUTED if off else WHITE,
             BOLD,
         )
+        if off:
+            v.label(
+                x + width - 165,
+                yy,
+                125,
+                step - 11,
+                "Sin señal",
+                20,
+                PINK,
+                BOLD,
+                "right",
+            )
         if key in favorites:
             v.image(x + width - 35, yy + 24, 27, 27, "star-active")
         v.hit(

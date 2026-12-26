@@ -11,14 +11,19 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import FIRST_COMPLETED, wait
 import os
 import re
 import secrets
 import time
 import urllib.parse
-from .media import MediaClient, MediaPolicyError, check_url, probe, read_bounded, transport_url
+
+import aiohttp
+
+from .media import MediaClient, MediaPolicyError, check_url, read_bounded, start_probe, transport_url
 
 from . import config
+from .live_watch import health
 from .metrics import metrics
 from .resolver import SingleFlight, alongside, portal_call, url_expiry
 from vendor import portal_live
@@ -26,16 +31,81 @@ from vendor import portal_live
 LIVE_SESSION_PREFIX = "live_"
 
 
-def _http_get(url, headers=None, rng=None, timeout=20, max_bytes=None):
-    h = dict(headers or {})
-    h.setdefault("User-Agent", portal_live.LIVE_UA)
-    if rng:
-        h["Range"] = rng
-    return probe(url, h, timeout, max_bytes)
+# El proveedor publica cada canal en varios CDN y contesta en 0,2 s. Si uno calla este tiempo se
+# pregunta también al siguiente, y vale el primero que dé la lista.
+LIVE_SILENCE = 1.0
+# Con el directo en marcha: lo que se espera una lista o el comienzo de un segmento.
+LIVE_PATIENCE = 2.0
+# A veces el CDN tarda un momento en publicar una señal que acaba de pedirse.
+RECHECK = 0.4
+PLAYLIST_MAX = 256 * 1024
+NO_ANSWER = "sin respuesta"
+ROUTE = ("mediaUrl", "baseUrl", "authBase")
+_unknown_hosts: set[str] = set()
 
 
-def resolve_live(channel_code: str, title: str | None = None) -> dict:
-    """Resuelve un canal en vivo y devuelve la sesión (playlist HLS directa)."""
+class NoSignal(RuntimeError):
+    """Todos los CDN del canal contestan que no existe: el proveedor no lo está emitiendo."""
+
+
+def _host(url: str) -> str:
+    return urllib.parse.urlsplit(url).hostname or ""
+
+
+def _routes(cdns, play_code: str, license_: str, prefer: str = "") -> list[dict]:
+    """Los CDN permitidos con su firma. Primero ``prefer``, el que ya está sirviendo este canal."""
+    found, last = [], None
+    for host, auth_base in cdns:
+        try:
+            url = transport_url(f"http://{host}/live/{play_code}.m3u8")
+            portal_live.live_headers(auth_base, license_)
+        except (RuntimeError, MediaPolicyError) as e:
+            last = e
+            if isinstance(e, MediaPolicyError) and host not in _unknown_hosts and len(_unknown_hosts) < 64:
+                _unknown_hosts.add(host)
+                print(f"[live] CDN fuera de la lista permitida: {host}", flush=True)
+            continue
+        found.append({"mediaUrl": url, "baseUrl": url.rsplit("/", 1)[0], "authBase": auth_base})
+    if not found:
+        raise last or RuntimeError("sin CDN de directo")
+    return sorted(found, key=lambda r: _host(r["mediaUrl"]) != prefer)
+
+
+def _first_playlist(routes: list[dict], license_: str, silence: float):
+    """(ruta, lista, respuestas fallidas) del primer CDN que la dé; sin ruta si no la da ninguno."""
+    left, waiting, answers = list(routes), {}, []
+    deadline = time.monotonic() + 8
+    try:
+        while left or waiting:
+            if left:
+                route = left.pop(0)
+                headers, _ = portal_live.live_headers(route["authBase"], license_)
+                waiting[start_probe(route["mediaUrl"], headers, 8, PLAYLIST_MAX)] = route
+            done, _ = wait(waiting, timeout=silence if left else max(0.0, deadline - time.monotonic()),
+                           return_when=FIRST_COMPLETED)
+            if not done and not left:
+                answers.append(NO_ANSWER)
+                break
+            for call in done:
+                route = waiting.pop(call)
+                try:
+                    status, body = call.result()
+                except Exception as e:  # noqa: BLE001 - queda el otro CDN
+                    answers.append(type(e).__name__)
+                    continue
+                if status == 200 and body.startswith(b"#EXTM3U"):
+                    return route, body, answers
+                answers.append(status)
+        return None, b"", answers
+    finally:
+        for call in waiting:
+            call.cancel()
+
+
+def resolve_live(channel_code: str, title: str | None = None, prefer: str = "", rounds: int = 2) -> dict:
+    """Resuelve un canal en vivo y devuelve la sesión (playlist HLS directa).
+
+    ``NoSignal`` si el proveedor no lo emite; con ``rounds=1`` lo dice sin preguntar otra vez."""
     code = str(channel_code or "").strip()
     if not code:
         raise RuntimeError("channelCode vacío")
@@ -73,59 +143,45 @@ def resolve_live(channel_code: str, title: str | None = None) -> dict:
     if not cdns:
         raise RuntimeError(f"getSlbInfo no expuso CDN live cfl para {code}")
 
-    # 3) Firmar y abrir la playlist (reintento: el CDN propaga la señal con
-    #    un par de segundos de retraso en ocasiones).
-    last = None
-    for host, auth_base in cdns:
-        try:
-            url = transport_url(f"http://{host}/live/{play_code}.m3u8")
-            headers, now_ms = portal_live.live_headers(auth_base, license_)
-        except (RuntimeError, MediaPolicyError) as e:
-            last = e
-            continue
-        for attempt in range(2):
-            try:
-                with metrics.timed("live.playlist"):
-                    st, body = _http_get(url, headers, timeout=12, max_bytes=256 * 1024)
-            except Exception as e:  # noqa: BLE001
-                last = e
-                break
-            if st == 200 and body.startswith(b"#EXTM3U"):
-                now = int(time.time())
-                expires = url_expiry(license_) or portal_live.expired_of(auth_base)
-                return {
-                    "_startup_playlist": (time.monotonic(), body),
-                    "sessionId": LIVE_SESSION_PREFIX + code,
-                    "channelCode": code,
-                    "title": title or code,
-                    "mediaUrl": url,
-                    "baseUrl": url.rsplit("/", 1)[0],
-                    # Guardamos la base de firma y la licencia (no solo las
-                    # cabeceras) para re-firmar sign_o3 en cada fetch del proxy:
-                    # el CDN valida frescura del start_moment.
-                    "headers": headers,
-                    "authBase": auth_base,
-                    "license": license_,
-                    "isHls": True,
-                    "quality": "live",
-                    "resolver": "direct",
-                    "resolvedAt": now,
-                    "expiresAt": expires if expires > now else now + 7200,
-                }
-            if attempt == 0:
-                time.sleep(1.5)
-            else:
-                last = f"HTTP {st} body={body[:60]!r}"
-    raise RuntimeError(
-        "No se pudo abrir el canal en vivo: " + (repr(last)[:200] if last else "desconocido")
-    )
+    # 3) Firmar y abrir la playlist en el primer CDN que responda.
+    routes = _routes(cdns, play_code, license_, prefer)
+    for turn in range(rounds):
+        if turn:
+            time.sleep(RECHECK)
+        with metrics.timed("live.playlist"):
+            # La segunda vez se pregunta a todos a la par: ya se ha esperado bastante.
+            route, body, answers = _first_playlist(routes, license_, 0 if turn else LIVE_SILENCE)
+        if route:
+            now = int(time.time())
+            expires = url_expiry(license_) or portal_live.expired_of(route["authBase"])
+            return {
+                "_startup_playlist": (time.monotonic(), body),
+                "sessionId": LIVE_SESSION_PREFIX + code,
+                "channelCode": code,
+                "title": title or code,
+                # Guardamos la base de firma y la licencia (no solo las
+                # cabeceras) para re-firmar sign_o3 en cada fetch del proxy:
+                # el CDN valida frescura del start_moment.
+                **route,
+                "headers": portal_live.live_headers(route["authBase"], license_)[0],
+                "license": license_,
+                # Los demás CDN del canal, por si este falla a mitad.
+                "backups": [r for r in routes if r is not route],
+                "isHls": True,
+                "quality": "live",
+                "resolver": "direct",
+                "resolvedAt": now,
+                "expiresAt": expires if expires > now else now + 7200,
+            }
+        if NO_ANSWER in answers:
+            break
+    if answers and all(answer == 404 for answer in answers):
+        raise NoSignal(f"404 en {len(answers)} CDN")
+    raise RuntimeError(f"No se pudo abrir el canal en vivo: {answers}")
 
 
 def live_session_public(s: dict, reused: bool | None = None) -> dict:
-    d = {k: v for k, v in s.items() if k not in ("headers", "authBase", "license", "_startup_playlist")}
-    d.pop("headers", None)
-    d.pop("authBase", None)
-    d.pop("license", None)
+    d = {k: v for k, v in s.items() if k not in ("headers", "authBase", "license", "backups", "_startup_playlist")}
     d["hls"] = f"/live_proxy/{s['sessionId']}.m3u8"
     d["expiresIn"] = max(0, int((s.get("expiresAt") or 0) - time.time()))
     if reused is not None:
@@ -165,9 +221,10 @@ async def resolve_and_store_live(
     force: bool = False,
     media=None,
 ) -> tuple[dict, bool]:
-    session_id = LIVE_SESSION_PREFIX + str(channel_code).strip()
+    code = str(channel_code).strip()
+    session_id = LIVE_SESSION_PREFIX + code
+    cur = store.get(session_id)
     if not force:
-        cur = store.get(session_id)
         if cur and cur.get("expiresAt", 0) > time.time() + 30:
             age = time.time() - cur.get("resolvedAt", 0)
             # Re-resolver si la señal es vieja: el edge invalida licencias
@@ -175,8 +232,18 @@ async def resolve_and_store_live(
             if age < config.LIVE_RESOLVE_MAX_AGE:
                 return cur, True
 
+    # Quien ya esté viendo el canal sigue en el mismo CDN, aunque otro conteste antes.
+    recent = cur and time.time() - cur.get("resolvedAt", 0) < 2 * config.LIVE_RESOLVE_MAX_AGE
+    prefer = _host(cur["mediaUrl"]) if recent and cur.get("mediaUrl") else ""
+
     async def factory():
-        sess = await asyncio.to_thread(resolve_live, channel_code, title)
+        try:
+            sess = await asyncio.to_thread(
+                resolve_live, channel_code, title, prefer, 1 if health.is_off(code) else 2)
+        except NoSignal:
+            health.seen(code, False)
+            raise
+        health.seen(code, True)
         initial = sess.pop("_startup_playlist", None)
         store.put(sess)
         if initial:
@@ -202,6 +269,55 @@ async def refresh_live_session(store, channel_code: str, title: str | None = Non
         return sess
     except Exception:
         return None
+
+
+def other_cdn(store, s: dict, tried=()) -> dict | None:
+    """Pasa el canal a otro de sus CDN y devuelve la sesión que queda, o nada si no tiene más."""
+    now = store.get(s["sessionId"])
+    if now and now.get("mediaUrl") != s["mediaUrl"]:
+        return now if _host(now.get("mediaUrl") or "") not in tried else None  # Ya lo cambió otro espectador.
+    backups = s.get("backups") or []
+    route = next((b for b in backups if _host(b["mediaUrl"]) not in tried), None)
+    if route is None:
+        return None
+    moved = dict(s, **route, backups=[b for b in backups if b is not route] + [{k: s[k] for k in ROUTE}])
+    store.put(moved)
+    metrics.incr("live.cdn_changes")
+    print(f"[live] {s.get('title')}: falla {_host(s['mediaUrl'])}, sigue {_host(moved['mediaUrl'])}", flush=True)
+    return moved
+
+
+async def fetch_playlist(store, media, s: dict) -> tuple[dict, bytes] | None:
+    """La lista del momento y la sesión que la dio.
+
+    Un CDN callado recibe la pregunta otra vez, porque tropieza y a la siguiente contesta. Si
+    vuelve a callar, o falla, sigue otro. Un permiso caducado se pide de nuevo una sola vez."""
+    silent = renewed = False
+    tried = set()
+    while True:
+        status = 0
+        try:
+            async with asyncio.timeout(LIVE_PATIENCE):
+                resp = await media.open_stream(s["mediaUrl"], signed_headers(s))
+                status = resp.status
+                if status in (200, 206):
+                    async with resp:
+                        return s, await read_bounded(resp, PLAYLIST_MAX)
+                await resp.release()
+        except TimeoutError:
+            if not silent:
+                silent = True
+                continue
+        except (aiohttp.ClientError, OSError, MediaPolicyError):
+            pass
+        if status in _LIVE_RETRY_STATUS and not renewed:
+            renewed = True
+            s = await refresh_live_session(store, s.get("channelCode"), s.get("title"))
+        else:
+            tried.add(_host(s["mediaUrl"]))
+            s = other_cdn(store, s, tried)
+        if not s:
+            return None
 
 
 # --------------------------------------------------------------------------- #
@@ -277,25 +393,66 @@ def resolve_segment(session, sid, handle):
         return None
 
 
+# Lo que se ha enseñado de cada canal: {sid: ({segmento: número}, siguiente número, cuándo)}.
+_served: OrderedDict[str, tuple[dict[str, int], int, float]] = OrderedDict()
+_REMEMBERED = 64
+
+
+def _numbering(sid: str, first: int, names: list[str]) -> int:
+    """Número del primer segmento, siguiendo la cuenta que ya veía la gente.
+
+    Uno de cada cuatro canales sale de varios servidores que numeran los mismos segmentos cada uno a su
+    manera, y según cuál conteste la cuenta salta o retrocede: el reproductor se para o vuelve atrás.
+    Se casan por el último segmento ya enseñado. Si no hay ninguno, se sigue la cuenta del proveedor
+    cuando encaja con la que se llevaba, y si no, tras el último."""
+    now = time.monotonic()
+    known, following, shown = _served.pop(sid, ({}, 0, 0.0))
+    start = first
+    if known and now - shown < 60:
+        met = next((i for i in reversed(range(len(names))) if names[i] in known), None)
+        if met is not None:
+            start = known[names[met]] - met
+        elif not 0 <= first - following <= 12:  # Lo que cabe en un minuto.
+            start = following + 1 - len(names)
+    else:
+        known, following = {}, 0
+    known = {**known, **{name: start + i for i, name in enumerate(names)}}
+    while len(known) > _REMEMBERED:
+        del known[min(known, key=known.get)]
+    _served[sid] = known, max(following, start + len(names)), now
+    if len(_served) > 256:
+        _served.popitem(last=False)
+    return start
+
+
 def rewrite_live_playlist(body: bytes, sid: str, session: dict) -> bytes:
     if not valid_live_session(session, sid) or not body.startswith(b"#EXTM3U"):
         raise MediaPolicyError("Lista de directo no válida")
     lines = []
+    names = []
+    sequence = None
     count = 0
     for raw in body.decode("utf-8", "replace").splitlines():
         line = raw.strip()
         if line.startswith("#"):
             if "URI=" in line.upper():
                 raise MediaPolicyError("Referencia externa no permitida")
+            if re.fullmatch(r"#EXT-X-MEDIA-SEQUENCE:\d{1,18}", line):
+                sequence = len(lines)
         elif line:
             count += 1
             if count > 256:
                 raise MediaPolicyError("Demasiados segmentos")
-            handle = _issue(sid, _segment_url(line, session))
+            url = _segment_url(line, session)
+            names.append(url.rsplit("/", 1)[1])
+            handle = _issue(sid, url)
             line = f"/live_proxy/{sid}/{handle}"
         lines.append(line)
     if not count:
         raise MediaPolicyError("Lista sin segmentos")
+    if sequence is not None:
+        tag, _, first = lines[sequence].partition(":")
+        lines[sequence] = f"{tag}:{_numbering(sid, int(first), names)}"
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -373,16 +530,18 @@ def prefetch_live_segments(body: bytes, sid: str, session: dict, media_client) -
             async with sem:
                 resp = None
                 try:
+                    # Quien pida el segmento espera a esta descarga: una muda no puede retenerlo.
                     with metrics.timed("live.prefetch"):
-                        resp = await media_client.open_stream(
-                            target_url, signed_headers(session)
-                        )
-                        if resp.status not in (200, 206):
-                            resp.release()
-                            return None
-                        ct = resp.headers.get("Content-Type", "video/MP2T")
-                        async with resp:
-                            data = await read_bounded(resp, 16 * 1024 * 1024)
+                        async with asyncio.timeout(3 * LIVE_PATIENCE):
+                            resp = await media_client.open_stream(
+                                target_url, signed_headers(session)
+                            )
+                            if resp.status not in (200, 206):
+                                resp.release()
+                                return None
+                            ct = resp.headers.get("Content-Type", "video/MP2T")
+                            async with resp:
+                                data = await read_bounded(resp, 16 * 1024 * 1024)
                     put_cached_live_segment(target_url, data, ct)
                     return data, ct
                 except Exception:  # noqa: BLE001

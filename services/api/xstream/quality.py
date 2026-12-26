@@ -39,9 +39,10 @@ def attempt(app, device_id, content, episode=None, live=False):
                            (device_id, now, live, content if title else None, title, episode)).lastrowid
     try:
         yield play
-    except Exception:
+    except Exception as reason:
         with app.store.db(revokes=False) as conn:
-            conn.execute("UPDATE plays SET failed=?,error='signal' WHERE id=?", (int(time.time()), key))
+            conn.execute("UPDATE plays SET failed=?,error=? WHERE id=?",
+                         (int(time.time()), getattr(reason, "cause", "signal"), key))
         raise
     with app.store.db(revokes=False) as conn:
         conn.execute("UPDATE plays SET ready_ms=?,codec=? WHERE id=?",
@@ -77,7 +78,9 @@ def _summary(starts, times, slow, failed, unseen=None, stalls=None):
 
 def _tv(play):
     """Un intento de una tele tal como lo enseña el panel."""
-    kind = play["error"] and ("signal" if play["error"] == "signal" else "start" if play["startup_ms"] is None else "cut")
+    kind = play["error"]
+    if kind == "player":
+        kind = "start" if play["startup_ms"] is None else "cut"
     watched = play["failed"] - play["ts"] - play["startup_ms"] // 1000 if kind == "cut" else None
     return {k: play[k] for k in ("ts", "platform", "device", "user", "title", "episode", "live", "codec",
                                  "ready_ms", "startup_ms")} | {"kind": kind, "watched_s": watched and max(watched, 0)}
@@ -122,8 +125,12 @@ def report(app, days):
     for found in failures, slow:
         found.sort(key=lambda x: -x["ts"])
     failed, left = (Counter(x["title"] for x in group if x["title"]) for group in (failures, unseen))
+    guide = getattr(app, "guide", None) or {}
+    silent = sorted((c for c in guide.values() if c.get("off") and not c["restricted"]), key=lambda c: -c["off"])
     return {
         "slow_ms": SLOW_MS,
+        "channels": {"total": sum(not c["restricted"] for c in guide.values()),
+                     "off": [{"title": str(c.get("name") or "").strip(), "since": c["off"]} for c in silent]},
         "total": _summary(len(plays) + counts["play_request"],
                           [p["startup_ms"] for p in plays if p["startup_ms"] is not None] + times,
                           len(slow), len(failures)),

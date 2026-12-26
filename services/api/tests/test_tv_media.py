@@ -35,6 +35,8 @@ def origin(req):
             {"name": "Público", "channelCode": "☆ TV+", "restricted": "0"},
             {"name": "Sin clasificar", "channelCode": "unknown"},
         ]})
+    if req.url.path == "/api/live/off":
+        return httpx.Response(200, json={"off": {}})
     if req.url.path.startswith("/api/live/play/"):
         ref = "live_" + req.url.path.rsplit("/", 1)[1]
         return httpx.Response(200, json={"sessionId": ref, "hls": f"/live_proxy/{ref}.m3u8"})
@@ -181,6 +183,43 @@ class TVMedia(TestCase):
             self.publish()
             self.client.app.state.guide_until = 0
             self.assertEqual(self.client.get("/api/live").json(), {"total": 0, "items": []})
+
+    def silence(self, *codes, status=200):
+        """Tres canales, de los que estos no emiten."""
+        def reply(req):
+            if req.url.path == "/api/live/off":
+                return httpx.Response(status, json={"off": {code: 1700000000 for code in codes}})
+            return httpx.Response(200, json={"items": [
+                {"channelCode": code, "name": name, "restricted": "0"}
+                for code, name in (("c1", "Uno"), ("c2", "Dos"), ("c3", "Tres"))]})
+
+        self.client.app.state.upstream._transport = httpx.MockTransport(reply)
+        self.client.app.state.guide_until = 0
+
+    def test_silent_channels_go_last_and_keep_their_number(self):
+        def rows(page="0302", **more):
+            data = self.post("view", dict(client=6, page=page, **more)).json()
+            text = [node[5] for node in data["nodes"] if node[0] == "label"]
+            return data, [t for t in text if t in ("Uno", "Dos", "Tres", "Sin señal", "1", "2", "3")][1:]  # El total.
+
+        self.silence("c1")
+        self.assertEqual(self.codes(), (3, ["c2", "c3", "c1"]))
+        web = self.client.get("/api/live").json()["items"]
+        self.assertEqual([c.get("off") for c in web], [None, None, 1700000000])
+        data, shown = rows()
+        self.assertEqual(shown, ["2", "Dos", "3", "Tres", "1", "Uno", "Sin señal"])
+        self.assertEqual(rows("0303", q="1")[1].count("Uno"), 1, "Se busca por su número de siempre")
+        # La portada abre un canal que se vea, salvo que se haya elegido otro.
+        with self.client.app.state.store.db() as db:
+            db.execute("INSERT INTO live_shelf(user_id,channel,watched) VALUES(1,?,2),(1,?,1)", (digest("c1"), digest("c3")))
+        self.assertEqual(rows("0201")[0]["preview"]["item"], digest("c3"))
+        self.assertEqual(rows("0201", tuned=digest("c1"))[0]["preview"]["item"], digest("c1"))
+        self.silence("c1", "c2", "c3")
+        self.assertEqual(rows("0201")[0]["preview"]["item"], digest("c1"))
+        self.silence()
+        self.assertEqual(self.codes(), (3, ["c1", "c2", "c3"]))
+        self.silence("c1", status=404)
+        self.assertEqual(self.codes(), (3, ["c1", "c2", "c3"]), "Sin esa lista, la guía sale como siempre")
 
     def test_guide_refresh(self):
         self.publish(("c1", "Uno", "0"), ("c2", "Dos", "1"))

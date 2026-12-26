@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
-import { AccessError, ScreenLimitError, SignalUnavailable, preloadMedia } from './api'
+import { AccessError, ChannelOff, ScreenLimitError, SignalUnavailable, preloadMedia } from './api'
 import { createEngine } from './hls'
 import { Select } from './Select'
 import { type Station, resolveSignal, stationLink } from './live'
@@ -57,8 +57,10 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
         )
       engine.current?.stopLoad()
       video.pause()
+      // Si el proveedor no emite el canal, insistir solo alarga la espera.
+      const settled = reason instanceof AccessError || reason instanceof ChannelOff
       if (
-        !(reason instanceof AccessError) &&
+        !settled &&
         retries.current < (alternate ? 1 : 2) &&
         navigator.onLine
       ) {
@@ -68,7 +70,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
       }
       wait(false)
       fail(
-        reason instanceof AccessError
+        settled
           ? reason
           : new Error('Esta señal no está disponible ahora. Reintenta o elige otro canal.'),
       )
@@ -265,12 +267,13 @@ export function LivePlayer({
   // La señal de respaldo sale de la guía completa: si dependiera del filtro, buscar un canal
   // cambiaría el respaldo y reiniciaría el directo que se está viendo.
   const alternate = all.find((s) =>
-    s.channelCode !== station.channelCode && s.name !== station.name && baseName(s) === baseName(station))
+    s.channelCode !== station.channelCode && !s.off && s.name !== station.name && baseName(s) === baseName(station))
   const { favorites, favorite } = useApp(),
     saved = favorites.includes(station.channelCode)
   function zap(delta:number){
-    const index=stations.findIndex(s=>s.channelCode===station.channelCode)
-    const next=stations[(index+delta+stations.length)%stations.length]
+    const list=stations.filter(s=>!s.off||s.channelCode===station.channelCode)
+    const index=list.findIndex(s=>s.channelCode===station.channelCode)
+    const next=list[(index+delta+list.length)%list.length]
     if(next)tuneRoute(stationLink(next.channelCode))
   }
   useEffect(()=>{

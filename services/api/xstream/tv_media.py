@@ -1,4 +1,5 @@
 """TV guide and playback. The resolver stays on loopback, behind device grants."""
+import asyncio
 import json
 import secrets
 import time
@@ -36,23 +37,51 @@ def check_private(store, account, secret):
             (account["id"], digest(secret), int(time.time()))).fetchone())
 
 
+class NoSignal(HTTPException):
+    """No se abrió la señal. ``cause`` dice de quién es el fallo, para el panel.
+
+    off: el proveedor no emite el canal; provider: el proveedor falló; blocked: usa una dirección que
+    no está permitida aquí; server: Xstream no contestó; signal: no se sabe."""
+
+    def __init__(self, cause="signal"):
+        off = cause == "off"
+        super().__init__(410 if off else 503, "Este canal no tiene señal ahora. Prueba con otro." if off
+                         else "La señal no está disponible. Prueba de nuevo en unos minutos.")
+        self.cause = cause
+
+
 async def origin(app, path, method="GET"):
     try:
         response = await app.upstream.request(method, path, headers={"Accept-Encoding": "gzip"})
-        response.raise_for_status()
+    except httpx.HTTPError:
+        raise NoSignal("server") from None
+    cause = "signal"
+    try:
         payload = response.json()
         if isinstance(payload, dict):
-            return payload
-    except (httpx.HTTPError, ValueError):
+            if response.is_success:
+                return payload
+            if payload.get("cause") in ("off", "provider", "blocked"):
+                cause = payload["cause"]
+    except ValueError:
         pass
-    raise HTTPException(503, "La señal no está disponible. Prueba de nuevo en unos minutos.")
+    raise NoSignal(cause)
+
+
+async def silent_channels(app):
+    """Los canales que ahora no emiten y desde cuándo. Sin esa lista, la guía sale como siempre."""
+    try:
+        off = (await origin(app, "/api/live/off")).get("off")
+    except HTTPException:
+        off = None
+    return {str(k): v for k, v in off.items() if isinstance(v, int)} if isinstance(off, dict) else {}
 
 
 async def channels(app):
     # Never forward the resolver's addresses, credentials or arbitrary channel codes.
     async with app.guide_lock:
         if app.guide_until < time.monotonic():
-            raw = await origin(app, "/api/live?limit=5000")
+            raw, off = await asyncio.gather(origin(app, "/api/live?limit=5000"), silent_channels(app))
             result = {}
             for item in raw.get("items", []):
                 code = str(item.get("channelCode") or "")
@@ -62,9 +91,15 @@ async def channels(app):
                 restricted = str(item.get("restricted", "1")).lower() not in ("0", "false")
                 entry = {k: item[k] for k in ("name", "channelCode", "tags", "posterList", "quality") if k in item}
                 entry.update(channelKey=key, restricted=restricted)
+                if code in off:
+                    entry["off"] = off[code]
                 result[key] = entry
             # Se separa y se prepara para buscar aquí, una vez por descarga, y no en cada petición.
             lists = {private: [c for c in result.values() if c["restricted"] == private] for private in (False, True)}
+            # El número de un canal no cambia porque otro se quede sin señal; el orden sí: esos van al final.
+            app.guide_numbers = {c["channelKey"]: n for group in lists.values() for n, c in enumerate(group, 1)}
+            for group in lists.values():
+                group.sort(key=lambda c: "off" in c)
             text = {key: f"{c.get('name')} {c['channelCode']} {c.get('tags')}".casefold() for key, c in result.items()}
             whole = {"total": len(lists[False]), "items": lists[False]}
             app.guide_body = await run_in_threadpool(

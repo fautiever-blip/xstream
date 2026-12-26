@@ -29,7 +29,7 @@ class Quality(TestCase):
         self.app = self.client.app.state
         self.app.direct_live = False
         self.app.upstream._transport = httpx.MockTransport(self.origin)
-        self.down = False
+        self.down, self.cause = False, None
         self.device, token = self.app.store.add_device(1, "Sala", "roku")
         self.tv = {"Authorization": "Bearer " + token}
 
@@ -39,8 +39,14 @@ class Quality(TestCase):
             return httpx.Response(200, json={"items": [
                 {"name": "Noticias", "channelCode": "N1", "restricted": "0"},
                 {"name": "Canal privado", "channelCode": "P1", "restricted": "1"}]})
-        if self.down:
+        if path == "/api/live/off":
+            return httpx.Response(200, json={"off": {"N1": 1700000000, "P1": 1700000000}})
+        if self.down is True:
             return httpx.Response(502)
+        if self.down == "server":
+            raise httpx.ConnectError("fixture")
+        if self.cause:
+            return httpx.Response(410 if self.cause == "off" else 502, json={"error": "fixture", "cause": self.cause})
         if path.startswith("/api/live/play/"):
             ref = "live_" + path.rsplit("/", 1)[1]
             return httpx.Response(200, json={"sessionId": ref, "hls": f"/live_proxy/{ref}.m3u8"})
@@ -93,6 +99,17 @@ class Quality(TestCase):
         self.live("N1", expect=503)
         self.assertEqual([(f["title"], f["live"], f["kind"], f["ready_ms"]) for f in self.report()["failures"]],
                          [("Noticias", 1, "signal", None), ("Dune", 0, "signal", None)])
+
+    def test_a_failed_channel_says_whose_fault_it_was(self):
+        for self.cause, status in (("off", 410), ("provider", 503), ("blocked", 503), ("otra cosa", 503)):
+            self.live("N1", expect=status)
+        self.down = "server"
+        self.live("N1", expect=503)
+        self.assertEqual([f["kind"] for f in self.report()["failures"]], ["server", "signal", "blocked", "provider", "off"])
+
+    def test_the_panel_lists_the_channels_without_signal(self):
+        self.assertEqual(self.report()["channels"],
+                         {"total": 1, "off": [{"title": "Noticias", "since": 1700000000}]})
 
     def test_a_cut_says_how_long_it_had_been_playing(self):
         self.play()

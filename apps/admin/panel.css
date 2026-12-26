@@ -180,3 +180,6 @@ body:has(dialog[open]),body:has(.open){overflow:hidden}
   dialog{padding:17px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.silent{columns:3 210px;padding:0;margin:14px 0 0;list-style:none}
+.silent li{break-inside:avoid;padding:6px 0;font-size:14px}
+.silent small{display:block}

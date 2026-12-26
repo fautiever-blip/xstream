@@ -44,6 +44,7 @@ export type Channel = {
   alias?: string
   quality?: string
   restricted?: string | number | boolean
+  off?: number
   supportVideoType?: string
   supportBusiness?: string
   tags: string
@@ -116,6 +117,7 @@ type FetchOptions = {
 export class AccessError extends Error {}
 export class ScreenLimitError extends AccessError {}
 export class SignalUnavailable extends Error {}
+export class ChannelOff extends SignalUnavailable {}
 
 export async function api<T>(
   path: string,
@@ -146,6 +148,8 @@ export async function api<T>(
       if (reason?.code === 'concurrency_limit' || reason?.code === 'screen_limit')
         throw new ScreenLimitError('Límite de pantallas alcanzado.')
     }
+    if (res.status === 410 && path.startsWith('v1/tv/playback/live/'))
+      throw new ChannelOff('Este canal no tiene señal ahora. Elige otro.')
     if (res.status === 503 && path.startsWith('v1/tv/playback/live/'))
       throw new SignalUnavailable('Esta señal no está disponible.')
     if (res.status === 401)

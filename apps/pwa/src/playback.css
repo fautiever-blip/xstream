@@ -240,6 +240,20 @@
 .channel.ready:hover {
   background: #331923;
 }
+.channel.ready.off {
+  box-shadow: none;
+  background: #17171b;
+}
+.channel.off :is(.art, strong) {
+  opacity: 0.55;
+}
+.channel.off .signal {
+  color: var(--muted);
+}
+.channel.off .signal:before {
+  background: var(--muted);
+  animation: none;
+}
 .channelName {
   display: grid;
   gap: 6px;

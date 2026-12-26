@@ -6,6 +6,7 @@ Rutas compatibles con la PWA (v2) y con el backend viejo (8077). Arranque:
 """
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import os
@@ -26,6 +27,7 @@ _BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+import aiohttp  # noqa: E402
 from fastapi import FastAPI, Request, Response  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import StreamingResponse  # noqa: E402
@@ -35,20 +37,26 @@ from . import config  # noqa: E402
 from .catalog import Catalog, get_catalog  # noqa: E402
 from .live import LiveStore, get_live  # noqa: E402
 from .live_resolver import (  # noqa: E402
+    LIVE_PATIENCE,
+    NoSignal,
+    fetch_playlist,
     get_cached_live_segment,
     get_inflight_live_segment,
     live_session_public,
+    other_cdn,
     prefetch_live_segments,
     put_cached_live_segment,
     refresh_live_session,
     resolve_and_store_live,
+    resolve_live,
     rewrite_live_playlist,
     valid_live_session,
     resolve_segment,
     signed_headers,
     take_playlist,
 )
-from .media import MediaClient, MediaPolicyError, read_bounded, serve_probes  # noqa: E402
+from .live_watch import health as live_health  # noqa: E402
+from .media import MediaClient, MediaPolicyError, serve_probes  # noqa: E402
 from .player import Player  # noqa: E402
 from .resolver import (  # noqa: E402
     NotFoundError,
@@ -199,8 +207,12 @@ async def lifespan(app: FastAPI):
     serve_probes(get_media())
     get_player()  # recorre la caché de disco antes de aceptar peticiones
     seeds = portal.keep_seeds_fresh()
+    live_health.load()
+    patrol = live_health.patrol(lambda: [c["channelCode"] for c in live.channels if c.get("channelCode")],
+                                lambda code: resolve_live(code, rounds=1), NoSignal)
     yield
     seeds.set()
+    patrol.set()
     if _player is not None:
         _player.shutdown()
     if _media is not None:
@@ -501,18 +513,28 @@ async def live_play(request: Request, channel_code: str, force: int = 0):
     ch = get_live().get(channel_code)
     if ch is None:
         return err(request, "canal no encontrado", 404)
+    name = (ch.get("name") or "").strip()
     try:
         sess, reused = await resolve_and_store_live(
             get_store(),
             channel_code,
-            title=(ch.get("name") or "").strip(),
+            title=name,
             force=bool(force),
             media=get_media(),
         )
     except Exception as e:  # noqa: BLE001
         metrics.incr("resolve.errors")
-        return err(request, str(e))
+        # De quién es el fallo: el canal no emite, su dirección no está permitida aquí o falló el proveedor.
+        cause = "off" if isinstance(e, NoSignal) else "blocked" if isinstance(e, MediaPolicyError) else "provider"
+        print(f"[live] {name}: {cause}: {str(e)[:200]}", flush=True)
+        return json_response(request, {"error": str(e), "cause": cause}, 410 if cause == "off" else 502)
     return json_response(request, live_session_public(sess, reused), cache_control="no-store")
+
+
+@app.get("/api/live/off")
+async def live_off(request: Request):
+    """Canales sin señal ahora mismo y desde cuándo. Va antes que la ficha, que acepta cualquier código."""
+    return json_response(request, live_health.report(), cache_control="no-store")
 
 
 @app.get("/api/live/{channel_code}")
@@ -539,21 +561,10 @@ async def live_proxy_playlist(session_id: str, request: Request):
         prefetch_live_segments(first, session_id, s, get_media())
         return Response(rewritten,
                         media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-store"})
-    headers = signed_headers(s)
-    resp = await get_media().open_stream(s["mediaUrl"], headers)
-    if resp.status in (401, 403, 409):
-        # señal/edge invalidado antes de tiempo: re-resolver y reintentar una vez
-        await resp.release()
-        s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
-        if not valid_live_session(s2, session_id):
-            return Response(status_code=502)
-        s = s2
-        resp = await get_media().open_stream(s["mediaUrl"], signed_headers(s))
-    if resp.status not in (200, 206):
-        await resp.release()
+    found = await fetch_playlist(get_store(), get_media(), s)
+    if not found or not valid_live_session(found[0], session_id):
         return Response(status_code=502)
-    async with resp:
-        raw_body = await read_bounded(resp, 256 * 1024)
+    s, raw_body = found
     body = rewrite_live_playlist(raw_body, session_id, s)
     prefetch_live_segments(raw_body, session_id, s, get_media())
     return Response(
@@ -599,8 +610,13 @@ async def live_proxy_segment(session_id: str, seg_path: str, request: Request):
                     media_type=ct,
                     headers={"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=300"},
                 )
-    headers = signed_headers(s)
-    resp = await get_media().open_stream(seg_url, headers, range_hdr)
+    try:
+        async with asyncio.timeout(2 * LIVE_PATIENCE):
+            resp = await get_media().open_stream(seg_url, signed_headers(s), range_hdr)
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        # El reproductor lo pedirá otra vez; la próxima lista ya vendrá del otro CDN.
+        other_cdn(get_store(), s)
+        return Response(status_code=502)
     if resp.status in (401, 403, 409):
         await resp.release()
         s2 = await refresh_live_session(get_store(), s.get("channelCode"), s.get("title"))
@@ -609,6 +625,8 @@ async def live_proxy_segment(session_id: str, seg_path: str, request: Request):
         resp = await get_media().open_stream(seg_url, signed_headers(s2), range_hdr)
     if resp.status not in (200, 206):
         await resp.release()
+        if resp.status >= 500:
+            other_cdn(get_store(), s)
         return Response(status_code=502)
     ct = resp.headers.get("Content-Type", "video/MP2T")
     out = {

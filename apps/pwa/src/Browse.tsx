@@ -313,7 +313,7 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
   const { favorites, favorite } = useApp()
   function scheduleChannelPreload(c: Station) {
     window.clearTimeout(hoverTimer.current)
-    if (!c.channelKey) return
+    if (!c.channelKey || c.off) return
     hoverTimer.current = window.setTimeout(() => {
       preloadMedia('live', c.channelKey!)
     }, 250)
@@ -465,9 +465,9 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
       ) : (
         <div className="channels" ref={grid}>
           {visible.slice(0, limit).map((c,index) => (
-            <div className={'channel' + (playableStation(c) ? ' ready' : '')} key={c.channelCode}>
+            <div className={'channel' + (playableStation(c) ? ' ready' : '') + (c.off ? ' off' : '')} key={c.channelCode}>
               <button
-                aria-label={(playableStation(c) ? 'Ver en vivo ' : 'Ficha de ') + c.name}
+                aria-label={(playableStation(c) ? 'Ver en vivo ' : 'Ficha de ') + c.name + (c.off ? ', sin señal' : '')}
                 onPointerEnter={() => scheduleChannelPreload(c)}
                 onFocus={() => scheduleChannelPreload(c)}
                 onKeyDown={e=>{
@@ -488,7 +488,7 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
                 <Art item={c} />
                 <span className="channelName">
                   <strong>{c.name}</strong>
-                  {playableStation(c) && <span className="signal">{c === current ? 'Seleccionado' : 'En vivo'}</span>}
+                  {playableStation(c) && <span className="signal">{c === current ? 'Seleccionado' : c.off ? 'Sin señal' : 'En vivo'}</span>}
                 </span>
                 {playableStation(c) && <Icon name="play" variant="solid" size={19} />}
               </button>

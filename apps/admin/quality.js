@@ -10,6 +10,10 @@ const lasted = (s) => (s < 60 ? s + ' s' : s < 3600 ? Math.round(s / 60) + ' min
 function problem(x) {
   return {
     signal: 'No se consiguió la señal',
+    off: 'El proveedor no emite este canal',
+    provider: 'Falló el proveedor',
+    blocked: 'Dirección del proveedor sin permitir',
+    server: 'Xstream no contestó',
     start: 'No llegó a verse',
     cut: 'Se cortó a los ' + lasted(x.watched_s),
     web: 'Falló en la web',
@@ -29,7 +33,17 @@ const slow = (x) => entry(
   x.ready_ms != null && secs(x.ready_ms) + ' esperando la señal',
 )
 
-export function qualityView({ slow_ms, total, platforms: rows, titles, failures, slow: late }) {
+function silent({ total, off }) {
+  if (!total) return ''
+  const names = `<details><summary>Ver ${off.length === 1 ? 'cuál' : 'cuáles'}</summary><ul class="silent">${
+    off.map((c) => `<li>${esc(c.title)}<small>desde ${esc(when(c.since))}</small></li>`).join('')
+  }</ul></details>`
+  return box('Canales sin señal', off.length
+    ? `<p>El proveedor no emite ahora <b>${esc(off.length)}</b> de ${esc(total)} canales${share(off.length, total)}. En la guía salen al final, con «Sin señal», y vuelven a su sitio cuando se recuperan.</p>${names}`
+    : `<p>Los ${esc(total)} canales tienen señal, según el último repaso.</p>`)
+}
+
+export function qualityView({ slow_ms, total, platforms: rows, titles, failures, slow: late, channels }) {
   const limit = secs(slow_ms)
   const table = `<div class="scroll"><table><thead><tr>${
     ['Aparato', 'Inicios', 'Arranque normal', '9 de cada 10', 'Lentos', 'Fallos', 'Sin llegar a verse', 'Parones'].map((h) => `<th scope="col">${h}</th>`).join('')
@@ -46,6 +60,7 @@ export function qualityView({ slow_ms, total, platforms: rows, titles, failures,
     box('Por aparato', rows.length
       ? table + '<p>«Sin llegar a verse» son inicios que se dejaron antes de la primera imagen, por ejemplo al cambiar rápido de canal. Las teles no informan de los parones y la web no distingue los inicios que se dejaron.</p>'
       : '<p>No se ha reproducido nada en este periodo.</p>') +
+    silent(channels) +
     (titles.length ? box('Títulos con más problemas', titles.map((t) => row(icon('film-strip'), detail(esc(t.title)),
       t.failed ? label(esc(t.failed === 1 ? '1 fallo' : t.failed + ' fallos'), 'bad') : '',
       t.unseen ? label(esc(t.unseen + ' sin llegar a verse'), 'warn') : '')).join('')) : '') +
