@@ -152,7 +152,7 @@ class PlayerCacheTest(unittest.IsolatedAsyncioTestCase):
 
         gate = asyncio.Event()
 
-        async def fetch(*args):
+        async def fetch(*args, **kwargs):
             await gate.wait()
             return b"raw!"
 

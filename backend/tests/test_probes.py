@@ -25,9 +25,9 @@ PUBLIC_SOCKET = media.public_socket
 
 def portal(endpoint, fields, timeout=20):
     if endpoint == "v14/getSlbInfo":
-        auth = {"url": "sign_type=cfl&token=" + "0" * 32}
-        return {"cdn_list": [{"tag": tag, "main_addr": host, "url_list": [auth]}
-                             for tag in ("vod", "live") for host in ("one.example", "two.example")]}
+        return {"cdn_list": [{"tag": tag, "main_addr": host,
+                              "url_list": [{"url": f"sign_type=cfl&for={host}&token=" + "0" * 32}]}
+                             for tag in ("vod", "live") for host in ("one.example", "two.example", "bad.example")]}
     if endpoint == "v4/startPlayLive":
         return {"liveAddressList": [{"playCode": "demo", "license": "fixture"}]}
     track = {"contentId": fields["contentId"], "videoFormat": "ts", "licenseList": [{"license": "fixture"}]}
@@ -100,6 +100,18 @@ class Probes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session["segments"], [{"offset": 0, "size": 188, "start_ms": 0, "dur_ms": 4000}])
         self.assertEqual(len(self.requests), 4)
         self.assertLessEqual(self.connections, 2)
+
+    async def test_the_other_cdn_is_kept_with_its_own_signature(self):
+        session = await self.resolve("c1")
+        self.assertEqual([b["mediaUrl"] for b in session["backups"]], ["https://two.example/vod/c1_media.ts"])
+        self.assertIn("for=two.example", session["backups"][0]["headers"]["Content-Auth"])
+        self.assertEqual({**session["backups"][0]["headers"], "Content-Auth": session["headers"]["Content-Auth"]},
+                         session["headers"])
+        self.assertFalse([r for r in self.requests if r.startswith("two")], "Guardarlo no pide nada")
+        self.files["one.example/vod/c1_media.ts"] = b""
+        self.assertEqual(await self.client.fetch_range(
+            session["mediaUrl"], session["headers"], 0, 187, backups=session["backups"]), TS)
+        self.assertNotIn("for=", str(resolver.session_public(session)))
 
     async def test_broken_cdn_does_not_hold_the_next_one(self):
         self.files["one.example/vod/c1_media.ts"] = b"<html>"

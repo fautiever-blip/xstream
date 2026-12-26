@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from .media import probe, start_probe, transport_url
+from .media import MediaPolicyError, probe, start_probe, transport_url
 
 from . import config
 from .catalog import get_catalog
@@ -258,6 +258,7 @@ def valid_session(s: dict | None, probe: bool = False) -> bool:
 def session_public(s: dict, reused: bool | None = None) -> dict:
     d = {k: v for k, v in s.items() if k != "segments"}
     d.pop("headers", None)
+    d.pop("backups", None)  # Llevan firmas, como las cabeceras.
     d["segmentCount"] = len(s.get("segments", []))
     d["hls"] = f"/hls/{s['sessionId']}.m3u8"
     d["hlsH264"] = f"/hls_h264/{s['sessionId']}.m3u8"
@@ -321,6 +322,21 @@ def _start_get(url, headers=None, rng=None, timeout=20, max_bytes=None, sized=Fa
     if rng:
         h["Range"] = rng
     return start_probe(url, h, timeout, max_bytes, sized)
+
+
+def _other_cdns(cands: list, used: str, path: str, headers: dict) -> list:
+    """Los demás CDN con el mismo archivo, cada uno con su firma. No se comprueban al abrir el título,
+    que tardaría más: solo se les pide algo si el elegido se queda callado."""
+    found = {}
+    for _, base, authq, _ in cands:
+        if base == used or base in found:
+            continue
+        try:
+            url = transport_url(base + path)
+        except MediaPolicyError:
+            continue
+        found[base] = {"mediaUrl": url, "headers": {**headers, "Content-Auth": authq}}
+    return list(found.values())
 
 
 def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: str) -> dict:
@@ -469,6 +485,7 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
                 "mediaUrl": media_url,
                 "idxgUrl": idxg_url,
                 "headers": hdrs,
+                "backups": _other_cdns(cands, base, f"/vod/{media_code}_media.{ext}", hdrs),
                 "idx": idx,
                 "segments": segs,
                 "expiresAt": min(exps) if exps else (now0 + 7200),
@@ -500,6 +517,7 @@ def resolve_direct(content_id: str, item: dict, episode_index: int, session_id: 
         "mediaUrl": chosen["mediaUrl"],
         "idxgUrl": chosen["idxgUrl"],
         "headers": chosen["headers"],
+        "backups": chosen["backups"],
         "filename": idx["filename"],
         "totalSize": idx["total_size"],
         "totalDurationMs": idx["total_duration_ms"],

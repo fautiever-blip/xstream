@@ -59,7 +59,7 @@ class Segments(unittest.TestCase):
 class CacheKey(unittest.IsolatedAsyncioTestCase):
     async def test_new_split_never_reads_the_old_piece(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(player.config, "SEGCACHE_DIR", Path(tmp)):
-            media = Mock(fetch_range=AsyncMock(side_effect=lambda url, headers, a, b: b"x" * (b - a + 1)))
+            media = Mock(fetch_range=AsyncMock(side_effect=lambda url, headers, a, b, backups: b"x" * (b - a + 1)))
             instance = player.Player(Mock(), media)
             self.addCleanup(instance.shutdown)
             for size in (4, 9):

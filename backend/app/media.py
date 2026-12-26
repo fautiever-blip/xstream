@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import threading
+from collections.abc import Sequence
 from concurrent.futures import Future
 from urllib.parse import urlsplit, urlunsplit
 
@@ -125,8 +126,9 @@ def probe(url, headers, timeout, max_bytes=None):
 
 DEFAULT_UA = "xuper/50200"
 # El CDN tarda 14 ms en contestar, pero un 1 % de las veces más de 4 s sin que haya ningún fallo. Por
-# eso una descarga callada no se corta: se lanza otra igual y vale la primera que termine.
-SILENCE = 3.0
+# eso una descarga callada no se corta: se lanza otra igual y vale la primera que termine. Los CDN del
+# proveedor tropiezan en momentos distintos, así que cada una se pide a uno diferente si lo hay.
+SILENCE = 2.0
 MAX_TRIES = 4
 
 
@@ -169,8 +171,11 @@ class MediaClient:
         start: int,
         end: int,
         timeout: float = 30.0,
+        backups: Sequence[dict] = (),
     ) -> bytes:
-        """Descarga un rango exacto de bytes del CDN (para transcodificar)."""
+        """Descarga un rango exacto de bytes del CDN (para transcodificar). ``backups`` son otros CDN
+        con el mismo archivo, cada uno con su ``mediaUrl`` y sus ``headers``."""
+        sources = [(url, headers), *((b["mediaUrl"], b["headers"]) for b in backups)]
         loop = asyncio.get_running_loop()
         began = beat = loop.time()
 
@@ -178,12 +183,14 @@ class MediaClient:
             nonlocal beat
             beat = loop.time()
 
-        pending, tries = set(), 0
+        pending, tries, winner = set(), 0, "nadie"
         try:
             async with asyncio.timeout(timeout):
                 while True:
-                    if tries < MAX_TRIES and (not tries or loop.time() - beat >= SILENCE):
-                        pending.add(asyncio.create_task(self._range(url, headers, start, end, alive)))
+                    if tries < MAX_TRIES and (not pending or loop.time() - beat >= SILENCE):
+                        source = sources[tries % len(sources)]
+                        pending.add(asyncio.create_task(
+                            self._range(*source, start, end, alive), name=urlsplit(source[0]).hostname))
                         tries += 1
                         alive()
                     wait = max(0.0, beat + SILENCE - loop.time()) if tries < MAX_TRIES else None
@@ -194,9 +201,10 @@ class MediaClient:
                     for task in done:
                         failed = task.exception()
                         if failed is None:
+                            winner = task.get_name()
                             return task.result()
-                    # El fallo de una no descarta a las demás.
-                    if failed is not None and not pending:
+                    # El fallo de una no descarta a las demás, ni a los CDN sin probar.
+                    if failed is not None and not pending and tries >= len(sources):
                         raise failed
         finally:
             for task in pending:
@@ -204,7 +212,8 @@ class MediaClient:
             await asyncio.gather(*pending, return_exceptions=True)
             if tries > 1:
                 host = urlsplit(url).hostname
-                print(f"[cdn] {host} callado: {tries} descargas, {loop.time() - began:.1f} s", flush=True)
+                print(f"[cdn] {host} callado: {tries} descargas, {loop.time() - began:.1f} s, "
+                      f"sirve {winner}", flush=True)
 
     async def _range(self, url, headers, start, end, alive) -> bytes:
         h = self._headers(headers, {"Range": f"bytes={start}-{end}"})

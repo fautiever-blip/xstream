@@ -11,13 +11,14 @@ from unittest.mock import patch
 from app import media
 
 URL = "https://one.example/vod/c1_media.ts"
+OTHER = {"mediaUrl": "https://two.example/vod/c1_media.ts", "headers": {"Content-Auth": "two"}}
 BODY = bytes(range(256)) * 40
 HEAD = b"HTTP/1.1 206 Partial Content\r\nContent-Length: %d\r\n\r\n" % len(BODY)
 
 
 class Stalled(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.plan, self.asked, self.closed = [], 0, 0
+        self.plan, self.asked, self.closed, self.seen = [], 0, 0, []
         server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
         self.addCleanup(server.close)
         origin = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
@@ -33,7 +34,8 @@ class Stalled(unittest.IsolatedAsyncioTestCase):
     async def serve(self, reader, writer):
         """Cada petición sigue el paso que le toca del plan; las demás responden bien."""
         try:
-            while await reader.readuntil(b"\r\n\r\n"):
+            while request := (await reader.readuntil(b"\r\n\r\n")).decode():
+                self.seen.append((request.split("/")[1], "Content-Auth: two" in request))
                 step = self.plan[self.asked] if self.asked < len(self.plan) else "ok"
                 self.asked += 1
                 if step == "forbidden":
@@ -62,13 +64,13 @@ class Stalled(unittest.IsolatedAsyncioTestCase):
             self.closed += 1
             writer.close()
 
-    async def fetch(self, *plan, timeout=5.0):
-        self.plan, self.asked = list(plan), 0
+    async def fetch(self, *plan, timeout=5.0, backups=()):
+        self.plan, self.asked, self.seen = list(plan), 0, []
         self.log = io.StringIO()
         began = time.monotonic()
         with contextlib.redirect_stdout(self.log):
             try:
-                return await self.client.fetch_range(URL, {}, 0, len(BODY) - 1, timeout)
+                return await self.client.fetch_range(URL, {}, 0, len(BODY) - 1, timeout, backups)
             finally:
                 self.took = time.monotonic() - began
 
@@ -82,13 +84,32 @@ class Stalled(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.fetch(step), BODY)
                 self.assertEqual(self.asked, 2)
                 self.assertLess(self.took, 1)
-                self.assertRegex(self.log.getvalue(), r"^\[cdn\] one\.example callado: 2 descargas, 0\.\d s\n$")
+                self.assertRegex(self.log.getvalue(), r"^\[cdn\] one\.example callado: 2 descargas, 0\.\d s, sirve one\.example\n$")
         await asyncio.sleep(0.05)
         self.assertEqual(self.closed, 2, "Las descargas colgadas no vuelven al grupo de conexiones")
 
     async def test_several_silent_downloads(self):
         self.assertEqual(await self.fetch("silent", "silent", "silent"), BODY)
         self.assertEqual(self.asked, 4)
+
+    async def test_another_cdn_overtakes_a_silent_one(self):
+        self.assertEqual(await self.fetch("silent", backups=[OTHER]), BODY)
+        self.assertEqual(self.seen, [("one.example", False), ("two.example", True)])
+        self.assertRegex(self.log.getvalue(), r"^\[cdn\] one\.example callado: 2 descargas, .*sirve two\.example\n$")
+        await self.fetch("silent", "silent", "silent", backups=[OTHER])
+        self.assertEqual([host for host, _ in self.seen], ["one.example", "two.example"] * 2)
+
+    async def test_another_cdn_covers_an_error_at_once(self):
+        self.assertEqual(await self.fetch("forbidden", backups=[OTHER]), BODY)
+        self.assertEqual(self.asked, 2)
+        self.assertLess(self.took, 0.2)
+        with self.assertRaisesRegex(RuntimeError, "CDN status 403"):
+            await self.fetch("forbidden", "forbidden", backups=[OTHER])
+        self.assertEqual(self.asked, 2)
+
+    async def test_a_normal_download_never_asks_the_other_cdn(self):
+        self.assertEqual(await self.fetch(backups=[OTHER]), BODY)
+        self.assertEqual(self.seen, [("one.example", False)])
 
     async def test_a_slow_download_is_left_alone(self):
         self.assertEqual(await self.fetch("slow"), BODY)

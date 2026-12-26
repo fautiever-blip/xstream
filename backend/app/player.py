@@ -274,7 +274,8 @@ class Player:
             try:
                 with metrics.timed(metric_name):
                     data = await self.media.fetch_range(
-                        session["mediaUrl"], session.get("headers"), start, end
+                        session["mediaUrl"], session.get("headers"), start, end,
+                        backups=session.get("backups") or (),
                     )
                 break
             except Exception as e:  # noqa: BLE001
