@@ -1,0 +1,19 @@
+[Unit]
+Description=Back up the Xstream accounts database
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/xstream-platform/current/deploy/state_backup.py
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/xstream /var/lib/xstream-platform

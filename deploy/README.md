@@ -8,6 +8,17 @@ La configuración actual se documenta en [Protección del servicio](security/REA
 
 Conservar la redirección pública, el firewall y los enlaces a la interfaz local. Restaurar juntos los archivos de la versión estable y sus unidades compatibles, validar el proxy y comprobar la salud por HTTPS y la reproducción autenticada. Desactivar el enrutamiento público interrumpiría el servicio.
 
+## Copias de la base de cuentas
+
+`xstream-state-backup.timer` guarda cada día a las 03:50 una copia comprobada de `state.sqlite` en `/var/backups/xstream`, con la API en marcha. Quedan las últimas 30 y la primera de cada mes durante un año. Solo root puede leerlas: contienen usuarios, suscripciones y claves cifradas con hash.
+
+```
+python3 -I /opt/xstream-platform/current/deploy/state_backup.py list
+python3 -I /opt/xstream-platform/current/deploy/state_backup.py restore state-AAAAMMDDTHHMMSSZ.sqlite.gz
+```
+
+Restaurar comprueba la copia, para la API un momento y aparta la base actual en `antes-de-restaurar-…` dentro de la misma carpeta. `systemctl start xstream-state-backup` hace una copia en el momento. Para activarla en un servidor nuevo, crea `/var/backups/xstream` con permisos 700, instala el servicio y el temporizador y ejecuta `systemctl enable --now xstream-state-backup.timer`.
+
 ## Panel
 
 Abre [Administración de Xstream](https://ogcorps.com/admin/). Usa una credencial de administración desde el almacén seguro de la organización. El panel conserva la clave en memoria mientras está abierto. Para activar GA4 configura `XSTREAM_GA4_PROPERTY_ID` y `GOOGLE_APPLICATION_CREDENTIALS` en el mismo archivo del entorno y permite al usuario del servicio leer el JSON fuera del repositorio.
