@@ -5,6 +5,19 @@ type Extra = { ms?: number; detail?: string }
 
 // Un parón más corto apenas se aprecia.
 const STALL_MS = 1000
+const SLOW_START_MS = 3000
+
+/** Cuándo empezó y cuánto tardó cada petición de un arranque lento: P permiso, L lista, T trozo.
+ *  Sin direcciones, que llevan el permiso. */
+function timeline(since: number) {
+  return (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+    .filter((r) => r.startTime >= since && /\/(playback|media|hls_h264)\//.test(r.name))
+    .map((r) => {
+      const kind = /\.ts$/.test(r.name) ? 'T' : /\.m3u8$/.test(r.name) ? 'L' : 'P'
+      return `${kind}${Math.round(r.startTime - since)}+${Math.round(r.duration)}`
+    })
+    .join(' ')
+}
 
 function describe(reason: unknown, el: HTMLVideoElement) {
   if (typeof reason === 'string') return reason.trim()
@@ -56,13 +69,18 @@ export function watchPlayback(el: HTMLVideoElement, item: Watched) {
   el.addEventListener('seeking', skipped)
   window.addEventListener('pagehide', left)
   return {
-    request: () => send('play_request'),
+    request() {
+      // El navegador guarda 250 peticiones y descarta las siguientes.
+      performance.clearResourceTimings()
+      send('play_request')
+    },
     use(value: 'hevc' | 'h264') {
       codec = value
     },
     started(ms: number, detail?: string) {
       playing = true
-      send('first_frame', { ms, detail })
+      const slow = ms > SLOW_START_MS ? timeline(performance.now() - ms) : ''
+      send('first_frame', { ms, detail: [detail, slow].filter(Boolean).join(' ') || undefined })
     },
     fallback(reason: unknown) {
       finish()

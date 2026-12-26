@@ -71,10 +71,12 @@ function begin(target: Target): Entry {
 export function warmUp(target: Target) {
   let left = false
   let own: Entry | undefined
+  // Se pregunta ya: cuando pase la espera, la respuesta suele estar.
+  const allowed = signedIn()
   const timer = window.setTimeout(async () => {
     const link = (navigator as { connection?: { saveData?: boolean } }).connection
     if (document.hidden || link?.saveData || willUseNativeHls()) return
-    if (!(await signedIn()) || left) return
+    if (!(await allowed) || left) return
     discard(current)
     own = current = begin(target)
   }, DWELL_MS)

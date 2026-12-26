@@ -152,7 +152,8 @@ function Player({ v, episode }: { v: Item; episode: number }) {
       started = true
       wait(false)
       tracks()
-      if (resume.current > 0 && resume.current < el.duration)
+      // hls.js ya empieza en su sitio.
+      if (!hls.current && resume.current > 0 && resume.current < el.duration)
         el.currentTime = resume.current
       el.play().catch(() => {})
     }

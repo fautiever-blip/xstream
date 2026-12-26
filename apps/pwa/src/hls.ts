@@ -21,8 +21,9 @@ export function preloadHlsEngine() {
 type Options = { live?: boolean; start?: number; prefetch?: boolean }
 export type Engine = NonNullable<Awaited<ReturnType<typeof createEngine>>>
 
-/** ``start`` pide directamente ese segundo, sin bajar antes el principio. ``prefetch`` baja el
- *  primer trozo aunque todavía no haya un vídeo en pantalla. */
+/** ``start`` pide directamente ese segundo, sin bajar antes el principio. Se empieza donde empieza su
+ *  trozo, hasta unos segundos antes: si acaba justo ahí, habría que esperar al siguiente.
+ *  ``prefetch`` baja el primer trozo aunque todavía no haya un vídeo en pantalla. */
 export async function createEngine(
   video: HTMLVideoElement,
   signal: AbortSignal,
@@ -42,6 +43,7 @@ export async function createEngine(
       enableWorker: true,
       startFragPrefetch: prefetch,
       startPosition: start > 2 ? start : -1,
+      startOnSegmentBoundary: start > 2,
       maxBufferLength: 12,
       maxMaxBufferLength: 24,
       backBufferLength: 30,
