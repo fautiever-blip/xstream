@@ -89,6 +89,8 @@ def save(app, user_id, context, *, reason="", message="", device=None):
         content = content or seen
         episode = episode or (part if content == seen else None)
     title, episode = describe(app, content, episode)
+    if title is None:  # Del área privada no se guarda ni el identificador.
+        content, guessed = "", 0
     with app.store.db(revokes=False) as conn:
         conn.execute("BEGIN IMMEDIATE")
         if device and startup is None:

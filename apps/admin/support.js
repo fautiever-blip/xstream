@@ -14,7 +14,7 @@ export function ticketCard(t) {
     t.codec,
     t.startup_ms && 'arrancó en ' + seconds.format(t.startup_ms / 1000) + ' s',
   ].filter(Boolean).join(' · ')
-  const subject = t.title || (t.content ? 'Título sin nombre · ' + t.content.slice(0, 12) : 'Sin título')
+  const subject = t.title || 'Sin título'
   return `<div data-ticket="${t.id}">${box('',
     line(detail(esc(t.reason || 'Comentario'), esc(`${t.user ?? 'Cuenta eliminada'} · ${when(t.created)}`)), label(esc(platforms[t.platform] ?? t.platform ?? 'Sin dato'), 'info')) +
     row(icon('film-strip'), detail(esc(t.guessed ? 'Lo último que abrió: ' + subject : subject), esc(context))) +

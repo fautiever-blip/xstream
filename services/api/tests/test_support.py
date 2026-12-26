@@ -111,6 +111,8 @@ class Support(TestCase):
         self.assertNotIn("secreto", str(self.texts("0705")))
         self.send()
         self.assertEqual(self.only("content", "title"), ("one", "Dune"))
+        self.send(value="Mala calidad", item="secreto")
+        self.assertEqual([self.admin("GET", "tickets")["items"][0][f] for f in ("content", "title", "guessed")], [None, None, 0])
         self.app.guide = {"k1": {"name": "Canal privado", "channelCode": "x", "restricted": True},
                           "k2": {"name": "Noticias", "channelCode": "Not 1 ", "restricted": False}}
         self.assertEqual(support.describe(self.app, "k1", None), (None, None))

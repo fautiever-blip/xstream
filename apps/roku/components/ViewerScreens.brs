@@ -8,7 +8,7 @@ sub initViewer()
     m.startupMs=-1
     m.activeCodec=""
     m.genres=["Acción","Comedia","Drama","Anime","Familia","Documentales"]
-    m.issues=["No carga","Audio/Subtítulos desfasados","Mala calidad","Episodio incorrecto"]
+    m.issues=["No carga","Audio/Subtítulos desfasados","Mala calidad","Episodio incorrecto","Otro problema"]
     raw=m.registry.read("viewerProfiles")
     if raw<>""
         savedList=ParseJson(raw)
@@ -82,20 +82,40 @@ sub viewerText(value,x,y,w,h,size,heading)
     end if
 end sub
 
-function reportContext() as String
+sub sendReport(reason)
+    if m.key=""
+        toast("Vincula este Roku para enviar reportes.")
+        return
+    end if
     item=m.state
     if m.playing<>invalid then item=m.playing
     if left(m.focus,7)="channel" and (m.browsing or not isChannel()) then item=m.buttons[m.focus].action
-    ctx="ID "+text(item.item)+" · Episodio "+printable(item.episode)
-    if text(item.stream)="live" then ctx="ID "+text(item.item)+" · En vivo"
+    report={kind:"feedback",value:reason,item:text(item.item),app:CreateObject("roAppInfo").getVersion()}
+    if text(item.stream)<>"live" and item.episode<>invalid then report.episode=item.episode
     if m.playing<>invalid
         if m.playing.item=item.item
-            ctx=ctx+chr(10)+m.activeCodec
-            if m.startupMs>=0 then ctx=ctx+" · "+m.startupMs.toStr()+" ms"
+            if m.activeCodec<>"" then report.codec=m.activeCodec
+            if m.startupMs>=0 then report.startup_ms=int(m.startupMs)
         end if
     end if
-    return ctx
-end function
+    callApi("report","/api/v1/tv/change","reportSent",report,m.key)
+end sub
+
+sub reportSent(event)
+    m.reqs.report=invalid
+    r=event.getData()
+    message="No se pudo enviar. Inténtalo de nuevo."
+    if r.data<>invalid
+        if r.status=200 then message=text(r.data.message)
+        if r.status=429 then message=text(r.data.detail)
+    end if
+    if r.status=200 and (m.viewerPage="issue" or m.viewerPage="diagnostic")
+        m.viewerReport=message
+        openViewer("sent")
+    else
+        toast(message)
+    end if
+end sub
 
 sub drawViewer()
     root=m.viewer
@@ -164,7 +184,7 @@ sub drawViewer()
         codec="H.264"
         if m.supportsHevc then codec="HEVC"
         description="Servidor de recursos · "+m.latency+chr(10)+"Códec compatible · "+codec+chr(10)+"Roku · "+CreateObject("roAppInfo").getVersion()
-        lines=["Repetir prueba","Enviar diagnóstico · Simulación"]
+        lines=["Repetir prueba","Enviar diagnóstico a soporte"]
     else if dest="status"
         title="Estado de la app"
         description="Roku · "+CreateObject("roAppInfo").getVersion()+" · Vistas previas"
@@ -214,9 +234,14 @@ sub drawViewer()
         lines=["Audio y opciones","Reportar problema","Comprobar conexión","Continuar viendo"]
     else if dest="issue"
         title="Reportar problema"
-        description="Soporte y calidad · Simulación"+chr(10)+reportContext()
+        description="Elige qué ocurre. Lo enviaremos a soporte con el título y los datos del reproductor."
         ic="chat-text"
         lines=m.issues
+    else if dest="sent"
+        title="Gracias por avisar"
+        description=m.viewerReport
+        ic="check"
+        lines=["Listo"]
     else if dest="receipt"
         title="Reporte preparado"
         description=m.viewerReport+chr(10)+"Solo se simuló el envío."
@@ -390,8 +415,7 @@ sub viewerKey(key)
             runDiagnostic()
             drawViewer()
         else
-            m.viewerReport="Diagnóstico · "+m.latency+" · Roku"
-            openViewer("receipt")
+            sendReport("Diagnóstico · "+m.latency)
         end if
     else if dest="recover"
         if i=0 then openViewer("otp") else backViewer()
@@ -438,9 +462,8 @@ sub viewerKey(key)
             closeViewer()
         end if
     else if dest="issue"
-        m.viewerReport=m.issues[i]+chr(10)+reportContext()
-        openViewer("receipt")
-    else if dest="receipt"
+        sendReport(m.issues[i])
+    else if dest="receipt" or dest="sent"
         closeViewer()
     else
         backViewer()
