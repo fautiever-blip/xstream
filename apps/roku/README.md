@@ -8,10 +8,12 @@ En la raíz del repositorio ejecuta `npm ci`. Desde `apps/roku`, ejecuta `npx --
 
 ## Utilizar el mando
 
-- Desde la primera tarjeta, ← entra en el menú y ↑ en la cabecera. La selección de sección persiste en vino y el marco blanco identifica el destino de OK. ✱ abre Mi cuenta.
+- Elige un perfil local al iniciar. El avatar y ✱ abren el menú de cuenta y ayuda. El código de prueba 123456, los informes a soporte, los avisos y la desconexión por límite de pantallas son simulaciones.
+- Desde la primera tarjeta, ← entra en el menú y ↑ en la cabecera. ↑ y ↓ cambian la sección de catálogo directamente. El color vino distingue la sección y el marco blanco identifica el destino de OK.
+- En la guía, ↑ y ↓ recorren la lista en bucle, OK sintoniza, → abre el reporte y ✱ cambia el favorito. Durante un directo, ↑ cambia al canal siguiente y ↓ al anterior. OK abre la guía. Atrás regresa a la guía sin recorrer los canales vistos.
 - Abre **Mi cuenta → Vincular TV**. Escanea la imagen desde la PWA o la cámara del celular y confirma el nombre del dispositivo en el dominio de Xstream. El código caduca en cinco minutos. Atrás cancela.
 - OK entra en la ficha. Play desde la portada solicita el vídeo directamente. El acceso depende de una cuenta activa con suscripción y un dispositivo vinculado.
-- En vídeo, Play alterna pausa, avance y retroceso saltan diez segundos. ↑ enfoca la barra, ↓ oculta los controles y ✱ abre las opciones. Atrás sale del vídeo.
+- En películas y series, Play alterna pausa, avance y retroceso saltan diez segundos. ↑ enfoca la barra, ↓ oculta los controles y ✱ abre las opciones. Atrás sale del vídeo.
 - Los capítulos proceden del recuento del catálogo y se agrupan de nueve en nueve. Las fichas sin correspondencia de temporada conservan la numeración del proveedor.
 - Cerrar sesión revoca la clave del televisor. Desde la PWA se puede desconectar cualquier televisor de la misma cuenta.
 

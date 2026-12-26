@@ -88,6 +88,14 @@ Las medidas son píxeles CSS. Las referencias son [VIEWPORTS](divice/VIEWPORTS.m
 | `#/cuenta` | Nombre, avatar, calidad, idioma preferido, subtítulos e historial del dispositivo. El servidor de referencia no ofrece autenticación de usuarios ni cobros. |
 | `#/marca` | Guía de color, tipografías, logotipos e iconografía descargable. |
 
+### Perfiles, ayuda y navegación
+
+La apertura de la aplicación en Inicio muestra el selector de perfiles. Los enlaces directos conservan su destino. El avatar abre `#/perfiles` y desde allí se llega a `#/ayuda`. Los nombres, avatares, géneros e idiomas se guardan en el navegador. La lista, el historial y la suscripción siguen asociados a la cuenta.
+
+La bienvenida de tres pasos se muestra tras el registro en `#/bienvenida/registro`. La recuperación en `#/recuperar` utiliza el código de prueba 123456. En Ayuda se pueden recorrer el diagnóstico, las dos variantes de actualización, el mantenimiento y el límite de pantallas. Los avisos son vistas previas. Los reportes de títulos y canales, los envíos a soporte, la recuperación y las desconexiones por límite de pantallas se simulan en el dispositivo.
+
+← y → cambian directamente entre secciones de la barra de navegación. La guía amplía los resultados al desplazarse y ↑ o ↓ pasan del primer canal al último y viceversa. Durante la reproducción en vivo, ↑ cambia al siguiente y ↓ al anterior. Esc o Atrás regresan a la guía sin apilar los cambios de canal.
+
 ### Imágenes de películas
 
 La selección de 47 títulos utiliza identificadores del servidor local y copias de respaldo en `public/art`. Los textos editoriales de `src/catalog.ts` completan sinopsis vacías. La galería y las tarjetas comparten las reglas de [artwork.ts](src/artwork.ts) para `posterList`.

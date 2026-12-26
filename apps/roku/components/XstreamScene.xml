@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component name="XstreamScene" extends="Scene">
   <script type="text/brightscript" uri="pkg:/components/XstreamScene.brs"/>
+  <script type="text/brightscript" uri="pkg:/components/ChannelWindow.brs"/>
+  <script type="text/brightscript" uri="pkg:/components/ViewerScreens.brs"/>
   <children>
     <Rectangle width="1920" height="1080" color="0x09090BFF"/>
     <Video enableUI="false" id="video" width="1920" height="1080" visible="false"/>
@@ -10,6 +12,7 @@
     <Group id="page"/>
     <Group id="outline"/>
     <Group id="modalView" visible="false"/>
+    <Group id="viewer" visible="false"/>
     <Group id="notice"/>
     <Timer id="pulse" repeat="true" duration="30"/>
     <Timer id="linkTimer" repeat="true" duration="4"/>

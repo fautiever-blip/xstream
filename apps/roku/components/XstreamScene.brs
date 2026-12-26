@@ -25,6 +25,7 @@ sub init()
     m.registry = CreateObject("roRegistrySection","xstream")
     m.key = m.registry.read("deviceKey")
     m.reqs = {}
+    m.requestSerial = 0
     m.stack = []
     m.state = {page:"0202"}
     m.focus = ""
@@ -41,12 +42,14 @@ sub init()
     m.privacyTimer.observeField("fire","privateTimeout")
     m.browsing = false
     m.previewPending = false
-    m.fromFull = false
     m.videoMode = false
     m.overlay = false
+    m.changingSection = false
+    m.enterSection = false
     m.video.observeField("state","videoChanged")
     m.top.setFocus(true)
     image(m.page,"pkg:/images/logo.png",720,457,480,122,"scaleToFit")
+    initViewer()
     loadView()
 end sub
 
@@ -115,7 +118,8 @@ end sub
 sub callApi(id, path, callback, data = invalid, key = "", auth = false, query = "")
     if m.reqs[id] <> invalid then return
     task = CreateObject("roSGNode", "XstreamApi")
-    task.id = id
+    m.requestSerial = m.requestSerial + 1
+    task.id = id + "-" + m.requestSerial.toStr()
     origin = m.origin
     if auth then origin = m.authOrigin
     task.url = origin + path
@@ -181,6 +185,7 @@ sub linkPolled(event)
             heartbeat()
             toast("Roku vinculado. Ya puedes reproducir.")
             loadView()
+            openViewer("profiles")
         end if
     end if
 end sub
@@ -286,6 +291,7 @@ sub chooseTrack(act)
 end sub
 
 sub loadView()
+    if not m.overlay then resetRows()
     m.pin = ""
     m.busy = true
     m.preloadTimer.control = "stop"
@@ -312,7 +318,10 @@ sub loadView()
 end sub
 
 sub loaded(event)
+    if m.reqs.view=invalid then return
+    if event.getNode()<>m.reqs.view.id then return
     m.reqs.view = invalid
+    m.changingSection=false
     m.busy = false
     r = event.getData()
     if r.status <> 200 or r.data = invalid
@@ -374,7 +383,12 @@ sub loaded(event)
     if m.view.shift = 210 then m.scroll.clippingRect = [423,191,1410,889]
     refreshLabels()
     drawFocus()
+    if m.enterSection
+        m.enterSection=false
+        enterContent()
+    end if
     if m.view.liveGuide=true
+        initRows()
         if not m.view.linked and isChannel() then stopChannel()
         if isChannel()
             showGuide()
@@ -463,6 +477,8 @@ sub preloadSent(event)
 end sub
 
 sub navigate(act)
+    m.enterSection=false
+    m.changingSection=false
     if act.op = "home"
         m.stack = []
     else if act.op = "go"
@@ -476,12 +492,13 @@ sub navigate(act)
 end sub
 
 function previous() as Boolean
-    if m.browsing and m.fromFull and isChannel() and m.stack.count()>0
-        prev=m.stack.pop()
-        m.state=prev.state
-        m.focus=prev.focus
-        fullChannel()
-        return true
+    if m.guideCache<>invalid then m.guideCache.pending=-1
+    if m.state.page="0201" and left(m.focus,3)<>"nav" and not m.overlay
+        if m.buttons.nav1<>invalid
+            m.focus="nav1"
+            drawFocus()
+            return true
+        end if
     end if
     if m.overlay and m.stack.count() = m.videoDepth
         resumeVideo()
@@ -611,7 +628,6 @@ sub stopChannel()
     end if
     m.previewPending=false
     m.browsing=false
-    m.fromFull=false
     m.videoMode=false
     m.video.control="stop"
     m.video.visible=false
@@ -638,7 +654,6 @@ end sub
 
 sub fullChannel()
     m.browsing=false
-    m.fromFull=false
     m.video.translation=[0,0]
     m.video.width=1920
     m.video.height=1080
@@ -658,7 +673,7 @@ sub startVideo(act,preview=false)
             return
         end if
     end if
-    if m.browsing or m.previewPending then stopChannel()
+    if m.browsing or m.previewPending or isChannel() then stopChannel()
     if m.overlay
         progress()
         restoreDetail()
@@ -668,6 +683,8 @@ sub startVideo(act,preview=false)
         m.tick.control = "stop"
     end if
     m.playing = act
+    m.startupMs=-1
+    m.activeCodec=""
     m.previewPending=preview
     m.nextEpPreloaded = false
     m.fallbackPath = ""
@@ -690,12 +707,23 @@ sub startVideo(act,preview=false)
 end sub
 
 sub playLoaded(event)
+    if m.reqs.play=invalid then return
+    if event.getNode()<>m.reqs.play.id then return
     m.reqs.play = invalid
     preview=m.previewPending
     m.previewPending=false
     if not preview then m.busy = false
     r = event.getData()
     if m.playing = invalid then return
+    if r.data<>invalid
+        if r.data.code="concurrency_limit" or r.data.code="screen_limit"
+            m.page.visible=true
+            m.outline.visible=true
+            if m.guideCache<>invalid then paintRows()
+            openViewer("limit")
+            return
+        end if
+    end if
     if r.status=403 and text(m.playing.stream)<>""
         navigate({op:"home",state:{page:"0202"}})
         toast("Vuelve a verificar el PIN")
@@ -707,16 +735,21 @@ sub playLoaded(event)
         return
     end if
     if r.status<>200 or r.data=invalid
+        m.page.visible=true
+        m.outline.visible=true
+        if m.guideCache<>invalid then paintRows()
         toast("No se pudo iniciar el vídeo. Pulsa OK para reintentar.")
         return
     end if
     hevcPath = text(r.data.hls)
     h264Path = text(r.data.hlsH264)
     path = h264Path
+    m.activeCodec="H.264"
     m.fallbackPath = ""
     m.triedFallback = false
     if m.supportsHevc and text(r.data.codec) = "hevc" and left(hevcPath,14) = "/api/v1/media/"
         path = hevcPath
+        m.activeCodec="HEVC"
         if left(h264Path,10) = "/hls_h264/" then m.fallbackPath = h264Path
     end if
     if path = "" or (left(path,10)<>"/hls_h264/" and left(path,14)<>"/api/v1/media/") then return
@@ -759,6 +792,7 @@ sub videoChanged()
         failed = m.video.state = "error"
         if failed and m.fallbackPath <> "" and not m.triedFallback
             m.triedFallback = true
+            m.activeCodec="H.264"
             m.started = false
             stream = m.video.content
             if stream <> invalid
@@ -789,6 +823,8 @@ sub videoChanged()
             m.started=true
             ms = -1
             if m.playSpan <> invalid then ms = m.playSpan.TotalMilliseconds()
+            m.startupMs=ms
+            preferredTrack()
             emitEvent("first_frame", ms)
         end if
     end if
@@ -890,6 +926,10 @@ end sub
 
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
+    if m.viewer.visible
+        viewerKey(key)
+        return true
+    end if
     if m.modal.visible
         if key="back" then closeLink()
         if key="OK" and m.link=invalid and m.reqs.newLink=invalid then linkRoku()
@@ -897,11 +937,31 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     end if
     if m.videoMode and not m.overlay and not m.browsing then return videoKey(key)
     if m.busy
+        if m.changingSection and left(m.focus,3)="nav"
+            if key="up" or key="down"
+                dest=m.buttons[m.focus].edges[key]
+                if not followRail(dest) and m.buttons[dest]<>invalid
+                    m.focus=dest
+                    drawFocus()
+                end if
+            else if key="right" or key="OK"
+                m.enterSection=true
+            else if key="back"
+                m.enterSection=false
+                m.reqs.view.unobserveField("result")
+                m.reqs.view=invalid
+                navigate({op:"home",state:{page:"0202"}})
+            end if
+            return true
+        end if
         if key="back" and m.reqs.play<>invalid
             m.playing = invalid
             m.busy = false
             m.reqs.play.unobserveField("result")
             m.reqs.play = invalid
+            m.page.visible=true
+            m.outline.visible=true
+            if m.guideCache<>invalid then paintRows()
             hideNotice()
         end if
         return true
@@ -923,12 +983,34 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             navigate({op:"home",state:{page:"0202"}})
             return true
         end if
-        navigate({op:"go",state:{page:"0801"}})
+        openViewer("menu")
         return true
     end if
     if m.buttons=invalid then return false
     b = m.buttons[m.focus]
     if b=invalid then return false
+    if key="OK" and m.focus="tool3"
+        openViewer("menu")
+        return true
+    end if
+    if left(m.focus,3)="nav" and (key="OK" or key="right")
+        if b.action.state<>invalid
+            if b.action.state.page=m.state.page
+                enterContent()
+                return true
+            end if
+        end if
+    end if
+    if m.guideCache<>invalid and left(m.focus,7)="channel" and key="right"
+        openViewer("issue")
+        return true
+    end if
+    if m.guideCache<>invalid and left(m.focus,7)="channel" and (key="up" or key="down")
+        delta=1
+        if key="up" then delta=-1
+        moveRow(delta,false)
+        return true
+    end if
     if key="OK"
         execute(b.action)
     else if key="play"
@@ -941,6 +1023,9 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     else
         target = b.edges[key]
         if target=invalid then return false
+        if left(m.focus,3)="nav" and (key="up" or key="down")
+            if followRail(target) then return true
+        end if
         if target="@ok"
             execute(b.action)
         else
@@ -976,7 +1061,7 @@ sub drawTransport()
         stamp=right("0"+dt.getHours().toStr(),2)+":"+right("0"+dt.getMinutes().toStr(),2)
         label(m.transport,stamp,1650,867,188,56,32,"DMSans-Bold")
         image(m.transport,"pkg:/images/television-simple.png",118,949,42,42,"scaleToFit")
-        label(m.transport,"OK   Guía de canales          *   Idioma          Atrás   Volver",182,950,1510,62,28,"DMSans-Medium")
+        label(m.transport,"↑ ↓   Cambiar canal       OK   Guía       *   Opciones y ayuda       Atrás   Volver",182,950,1510,62,28,"DMSans-Medium")
         return
     end if
     image(m.transport,"pkg:/images/gradient.png",0,370,1920,710,"scaleToFill")
@@ -1043,17 +1128,34 @@ sub tickPlayer()
 end sub
 
 function videoKey(key) as Boolean
+    if key="options"
+        openViewer("player")
+        return true
+    end if
     if isChannel()
         if key="back"
+            if m.guideCache<>invalid then m.guideCache.pending=-1
             showGuide()
+            m.state.origin="0201"
+            m.focus=""
             loadView()
-        else if key="options"
-            optionsVideo("0409")
-        else if key="OK" or key="left" or key="up" or key="down"
+        else if key="up" or key="down" or key="channelup" or key="channeldown"
+            delta=1
+            if key="down" or key="channeldown" then delta=-1
+            moveRow(delta,true)
+        else if key="OK" or key="left"
             m.browsing=true
-            m.fromFull=true
             m.transport.visible=false
-            navigate({op:"go",state:{page:"0302",origin:"0201"}})
+            if m.state.page="0201"
+                navigate({op:"go",state:{page:"0302",origin:"0201"}})
+            else
+                showGuide()
+                if m.view.liveGuide=true and m.guideCache<>invalid
+                    paintRows()
+                else
+                    loadView()
+                end if
+            end if
         else
             drawTransport()
         end if

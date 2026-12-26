@@ -56,7 +56,7 @@ export function cliente() {
       row(icon('credit-card'), detail('Visa ···· 4280', 'Último pago el 18 dic')) + link('planes', 'Comparar planes')),
     tabs([
       ['Sesiones', box('Reproduciendo ahora', session(sessions[0], 0), link('sesiones', 'Ver todas'))],
-      ['Pagos', box('Historial de pagos', ['18 dic', '18 nov', '18 oct'].map((date, i) =>
+      ['Pagos', box('Historial de pagos', ['18 dic', '18 nov', '18 oct'].map(date =>
         row(icon('receipt'), detail('Plan Casa', date), 'USD 12,99', label('Pagada', 'good'))).join(''), link('pagos', 'Facturas'))],
       ['Dispositivos', box('Equipos vinculados', row(icon('television-simple'), detail('Roku · Sala', 'Vinculado el 18 oct'), label('En línea', 'good')) +
         row(icon('device-mobile'), detail('Android · Móvil', 'Último acceso ayer')))],
@@ -128,7 +128,7 @@ export function operationDialog(action, id) {
     case 'invite': return ['Invitar al equipo', field('Correo', '', 'email', 'required') + select('Rol', roles), 'Invitar']
     case 'role': return ['Editar permisos', select('Rol', [roles[id], ...roles.filter(r => r !== roles[id])]), 'Guardar rol']
     case 'ticket': return ['Nuevo ticket', field('Asunto', ['Créditos de episodios', 'Texto de la guía', 'Fila de documentales'][id]) + select('Prioridad', ['Normal', 'Alta', 'Baja']), 'Crear ticket']
-    case 'stop': return ['Cortar reproducción', row(cover(sessions[id][0]), detail(movies[sessions[id][0]], sessions[id][1] + ' · ' + sessions[id][2])) + notice('La sesión solo se detendrá en esta vista previa.'), 'Cortar reproducción']
+    case 'stop': return ['Cortar reproducción', row(cover(sessions[id][0]), detail(movies[sessions[id][0]], sessions[id][1] + ' · ' + sessions[id][2])) + area('Motivo','','required') + notice('La sesión solo se detendrá en esta vista previa.'), 'Cortar reproducción']
     case 'plan': {
       const [name, price, quality, count, days] = plans[id] || ['', '', 'HD · 720p', 1, 7]
       return [name || 'Nuevo plan', field('Nombre', name, 'text', 'required') + grid(field('Precio mensual · USD', price, 'number', 'min="0" step="0.01" required'),
@@ -139,7 +139,7 @@ export function operationDialog(action, id) {
       return ['Factura ' + num, row(detail(name, date + ' · Suscripción mensual'), label(status, tone)) +
         line('Total', `<b>USD ${total}</b>`) + (status === 'Pagada' ? btn('Reembolsar', 'refund:' + id, 'repeat') : ''), '']
     }
-    case 'refund': return ['Reembolso · ' + receipts[id][0], field('Importe · USD', receipts[id][3].replace(',', '.'), 'number', 'min="0.01" step="0.01" required') + area('Motivo'), 'Confirmar reembolso']
+    case 'refund': return ['Reembolso · ' + receipts[id][0], field('Importe · USD', receipts[id][3].replace(',', '.'), 'number', 'min="0.01" step="0.01" required') + area('Motivo','','required'), 'Confirmar reembolso']
     case 'retry': return ['Reintentar cobro', detail('Factura XS-1047', 'USD 7,99 · Nicolás Vera'), 'Reintentar']
     case 'coupon': return ['Nuevo cupón', field('Código', '', 'text', 'required') + grid(field('Descuento (%)', 15, 'number', 'min="1" max="100"'), field('Usos máximos', 50, 'number', 'min="1"')) + field('Vencimiento', '2027-01-31', 'date'), 'Crear cupón']
   }

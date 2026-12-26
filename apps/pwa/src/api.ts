@@ -114,6 +114,7 @@ type FetchOptions = {
 }
 
 export class AccessError extends Error {}
+export class ScreenLimitError extends AccessError {}
 export class SignalUnavailable extends Error {}
 
 export async function api<T>(
@@ -140,6 +141,11 @@ export async function api<T>(
       signal: controller.signal,
       cache: post ? 'no-store' : 'default',
     })
+    if (!res.ok && /^v1\/(tv\/)?playback\//.test(path)) {
+      const reason = await res.json().catch(() => null)
+      if (reason?.code === 'concurrency_limit' || reason?.code === 'screen_limit')
+        throw new ScreenLimitError('Límite de pantallas alcanzado.')
+    }
     if (res.status === 503 && path.startsWith('v1/tv/playback/live/'))
       throw new SignalUnavailable('Esta señal no está disponible.')
     if (res.status === 401)

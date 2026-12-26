@@ -12,6 +12,10 @@ El APK está en `build/outputs/apk/debug`. Instálalo con `adb install -r <archi
 
 Se conecta a `https://ogcorps.com`. El catálogo es público. Accede a Mi cuenta desde la cabecera o el botón Menú. Elige Vincular TV y confirma el código desde una cuenta activa en la PWA. La clave se guarda cifrada en el dispositivo.
 
-Usa la cruceta, OK y Atrás. Play abre el título de la tarjeta. En vídeo, ↓ o Menú muestran las opciones de episodio y de idioma. Los controles multimedia de Media3 manejan el avance y la pausa. Las preferencias de audio y subtítulos se aplican a pistas disponibles. Las restricciones de catálogo y de servicio figuran en la [guía de clientes](../../docs/TV-05.md).
+Elige un perfil al iniciar. Desde el avatar o Menú puedes cambiar de perfil, revisar la bienvenida, comprobar la conexión y abrir las vistas de prueba. Las preferencias se guardan en este televisor. La recuperación con el código 123456, los envíos a soporte, la desconexión por límite de pantallas y los avisos son simulaciones.
+
+En la barra lateral, ↑ y ↓ cambian de sección de catálogo. Derecha entra en el contenido. En la guía, ↑ y ↓ recorren los canales en bucle, OK sintoniza, Derecha abre el reporte y Menú cambia el favorito. Durante un directo, ↑ pasa al canal siguiente y ↓ al anterior. OK abre la guía. Atrás vuelve a la guía sin recorrer los canales vistos.
+
+Play abre el título de la tarjeta. En películas y series, ↓ muestra las opciones de episodio e idioma. Menú también permite reportar un problema. Media3 mantiene los controles de avance y pausa. Consulta la [guía de clientes](../../docs/TV-05.md).
 
 Consulta la [guía del mando, canales y suscripciones de TV 0.6](../../docs/TV-06.md).

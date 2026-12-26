@@ -7,6 +7,8 @@ import { useState, useEffect, useRef } from 'react'
 import { type Settings, type Progress, type Item, defaults } from './catalog'
 import { Logo, Icon, Avatar, AppState, useApp, Modal, later } from './ui'
 import Home from './Home'
+import { Viewer, viewerRoutes } from './Viewer'
+import { replaceRoute } from './navigation'
 const Browse = later(() => import('./Browse').then((m) => m.Browse))
 const Live = later(() => import('./Browse').then((m) => m.Live))
 const Details = later(() => import('./Details').then((m) => m.default))
@@ -43,6 +45,14 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
     <a
       key={slug}
       href={'#/' + slug}
+      onKeyDown={(e)=>{
+        if(!['ArrowLeft','ArrowRight'].includes(e.key)||e.altKey||e.metaKey||e.ctrlKey)return
+        e.preventDefault()
+        const siblings=Array.from(e.currentTarget.parentElement!.querySelectorAll('a'))
+        const target=siblings[(siblings.indexOf(e.currentTarget)+(e.key==='ArrowRight'?1:-1)+siblings.length)%siblings.length]
+        target.focus({preventScroll:true})
+        replaceRoute(target.hash)
+      }}
       aria-current={
         route === slug ||
         (slug === 'catalogo' && ['coleccion', 'buscar'].includes(route))
@@ -77,7 +87,7 @@ function Header({ route, scrolled }: { route: string; scrolled: boolean }) {
               <Icon name="bell" size={25} />
               {!settings.watched && <i />}
             </button>
-            <a href="#/cuenta" className="profile" aria-label="Mi cuenta">
+            <a href="#/perfiles" className="profile" aria-label="Cambiar perfil o abrir Mi cuenta">
               <Avatar index={settings.avatar} />
               <Icon name="caret-down" size={16} />
             </a>
@@ -297,6 +307,8 @@ export default function App() {
   const [path, navigate] = useState(currentLocation),
     [scrolled, change] = useState(false)
   const [, route, slug, episode] = path.split('?')[0].split('/')
+  const [opening,setOpening]=useState(()=>currentLocation()==='#/')
+  const viewerRoute=opening&&!route?'perfiles':route
   const [settings, configure] = useLocal<Settings>('profile', defaults),
     [list, setList] = useState<Item[]>([]),
     [favorites, setFavorites] = useState<string[]>([]),
@@ -321,6 +333,7 @@ export default function App() {
       toast('No se pudo activar el modo sin conexión.')
     window.addEventListener('offlineUnavailable', offlineUnavailable)
     const onHash = (e: HashChangeEvent) => {
+      setOpening(false)
       const oldPath = new URL(e.oldURL).hash || '#/'
       if (
         location.hash.startsWith('#/titulo/') &&
@@ -361,23 +374,31 @@ export default function App() {
     const id = setTimeout(() => restore.disconnect(), 1500)
     document.title =
       'Xstream · ' +
-      (pages.find((p) => p[0] === route)?.[1] ||
+      (pages.find((p) => p[0] === viewerRoute)?.[1] ||
         (
           {
             buscar: 'Buscar',
+            perfiles: '¿Quién está viendo?',
+            bienvenida: 'Bienvenida',
+            ayuda: 'Ayuda y configuración',
+            recuperar: 'Recuperar contraseña',
+            diagnostico: 'Comprobar conexión',
+            actualizacion: 'Actualización',
+            mantenimiento: 'Mantenimiento',
+            limite: 'Límite de pantallas',
             cuenta: 'Mi cuenta',
             pago: 'Revisar pago', planes: 'Planes', ajustes: 'Preferencias de TV', avisos: 'Avisos', pedidos: 'Pedidos',
             marca: 'Marca',
             titulo: 'Detalles',
             ver: 'Reproductor',
           } as Record<string, string>
-        )[route] ||
+        )[viewerRoute] ||
         'Colección')
     return () => {
       clearTimeout(id)
       restore.disconnect()
     }
-  }, [path, route, slug])
+  }, [path, route, slug, viewerRoute])
   useEffect(() => {
     let active: AbortController | null = null
     const sync = async () => {
@@ -524,10 +545,12 @@ export default function App() {
         track,
       }}
     >
-      <Header key={route} route={route} scrolled={scrolled} />
+      <Header route={route} scrolled={scrolled} />
       <main ref={main} onScroll={(e) => change(e.currentTarget.scrollTop > 32)}>
         <div key={route === 'tv' ? 'tv' : path} className="screen">
-          {route === 'tv' ? (
+          {viewerRoutes.includes(viewerRoute) ? (
+            <Viewer route={viewerRoute} slug={slug} done={()=>{setOpening(false);if(route)replaceRoute('#/')}}/>
+          ) : route === 'tv' ? (
             <AccountLink playback>
               <Live
                 favoritesOnly={slug === 'favoritos'}
@@ -576,7 +599,7 @@ export default function App() {
             <Home />
           )}
         </div>
-        <Footer />
+        {!viewerRoutes.includes(viewerRoute)&&<Footer />}
       </main>
       {message && (
         <div role="status" className="toast">

@@ -1,10 +1,13 @@
 import { setupNav, navigate, sections } from './navigation.js'
 import { setupPreview } from './preview.js'
 import { home } from './operations.js'
+import { demo, allowed } from './model.js'
+import { setupBoards } from './workspace.js'
 
 setupPreview(notify)
-setupNav()
 const $ = (selector) => document.querySelector(selector)
+setupNav(showTab)
+setupBoards(notify,showTab)
 let key = ''
 let snapshot
 let timer
@@ -190,7 +193,8 @@ async function loadFilters() {
   if (tab === 'animados') genre.value = 'Animation'
 }
 function showTab() {
-  tab = Object.hasOwn(sections, location.hash.slice(1)) ? location.hash.slice(1) : 'inicio'
+  const route = location.hash.slice(1).split('/')[0].split('?')[0]
+  tab = Object.hasOwn(sections, route) && allowed(route) ? route : 'inicio'
   if (tab === 'inicio' && snapshot) $('#home').innerHTML = home(snapshot)
   const demo = navigate(tab)
   const isCatalog = Object.hasOwn(categories, tab)
@@ -229,13 +233,20 @@ for (const [id, shift] of [['#previous-page', -pageSize], ['#next-page', pageSiz
     showPage().catch(err => notify(err.message, true))
   })
 }
-window.addEventListener('hashchange', () => { if (key) showTab() })
+window.addEventListener('hashchange', () => { if (key || demo) showTab() })
+if (demo) {
+  $('#signin').hidden = true
+  $('#panel').hidden = false
+  $('#logout').lastChild.textContent = 'Salir de la demo'
+  showTab()
+}
 function hideKey() {
   $('#device-key').value = ''
   $('#issued').hidden = true
 }
 $('#hide-key').addEventListener('click', hideKey)
 $('#logout').addEventListener('click', () => {
+  if (demo) return location.assign(location.pathname)
   clearInterval(timer)
   $('#panel').classList.remove('open')
   $('.workspace').inert = false

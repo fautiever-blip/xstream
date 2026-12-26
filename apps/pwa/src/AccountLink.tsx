@@ -298,6 +298,7 @@ export default function AccountLink({
       if (mode === 'register') {
         await call('accounts/register', { username, password })
         change('pending')
+        location.hash='#/bienvenida/registro'
       } else {
         await call('accounts/login', { username, password })
         window.dispatchEvent(new Event('accountchange'))
@@ -454,6 +455,8 @@ export default function AccountLink({
                 )}
                 {submitButton(creating ? 'Registrarme' : 'Entrar')}
               </form>
+              {!creating&&<a className="idSwitch" href="#/recuperar">¿Olvidaste tu contraseña?</a>}
+              <a className="idSwitch" href="#/ayuda">Ayuda y configuración</a>
               <button
                 disabled={busy}
                 className="idSwitch"
@@ -620,6 +623,9 @@ export default function AccountLink({
               </div>
             ))}
             <div className="idLinks">
+              <a href="#/perfiles">Cambiar perfil</a>
+              <a href="#/ayuda">Ayuda y configuración</a>
+              <a href="#/diagnostico">Comprobar conexión</a>
               <a href="#/perfil">Editar perfil</a>
               <button onClick={() => change('password')}>
                 Cambiar contraseña

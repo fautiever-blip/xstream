@@ -1,0 +1,284 @@
+.viewer {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: calc(var(--bar) + 42px) 0 calc(var(--nav) + 48px);
+  text-align: center;
+}
+.viewerInner {
+  width: min(100%, 880px);
+  margin: auto;
+}
+.viewerInner h1 {
+  font: 700 clamp(32px, 4.4vw, 64px) / 1.1 var(--title);
+  letter-spacing: -0.052em;
+  text-wrap: balance;
+}
+.viewerInner > p {
+  color: var(--muted);
+  font-size: clamp(15px, 1.4vw, 19px);
+  margin: 18px auto 36px;
+  max-width: 620px;
+  text-wrap: pretty;
+}
+.viewerKicker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  font-weight: 750;
+  text-transform: uppercase;
+  color: var(--fg);
+  margin-bottom: 20px;
+}
+.viewerKicker:before {
+  content: '';
+  width: 28px;
+  height: 3px;
+  background: var(--action);
+}
+.viewerProfiles,
+.viewerActions,
+.viewerIcons,
+.viewerSteps {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.viewerProfiles {
+  gap: clamp(16px, 2vw, 32px);
+  margin: clamp(32px, 5vh, 60px) auto;
+}
+.viewerProfiles button {
+  display: grid;
+  gap: 16px;
+  justify-items: center;
+  max-width: 142px;
+  background: none;
+  border: none;
+  padding: 0;
+}
+.viewerProfiles strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font: 600 18px var(--title);
+}
+.viewerProfiles span,
+.viewerIcons button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 17%;
+  width: clamp(94px, 10vw, 142px);
+  aspect-ratio: 1;
+}
+.viewerProfiles b {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--bg);
+}
+.viewerProfiles .avatar,
+.viewerIcons .avatar {
+  width: 100%;
+  height: auto;
+  border-radius: 17%;
+}
+.addAvatar {
+  background: var(--panel);
+  border: 2px dashed #ffffff38;
+  color: var(--muted);
+}
+.viewerProfiles button:is(:hover, :focus-visible) span,
+.viewerIcons button[aria-pressed='true'] {
+  outline: 3px solid var(--fg);
+  outline-offset: 5px;
+}
+.viewerProfiles button:focus-visible {
+  outline: none;
+}
+.viewerIcons button {
+  width: 18%;
+  padding: 0;
+  border: none;
+}
+.viewerHelp,
+.viewerReport {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--muted);
+  margin-top: 24px;
+  background: none;
+  border: none;
+  padding: 7px 0;
+}
+.viewerHelp:hover,
+.viewerReport:hover,
+.viewerPanel > a:hover {
+  color: var(--fg);
+}
+.viewerForm,
+.viewerPanel,
+.viewerForm label {
+  display: grid;
+  gap: 16px;
+}
+.viewerForm {
+  margin: 14px 0 0;
+}
+.viewerForm label {
+  gap: 8px;
+  text-align: left;
+  font-weight: 600;
+}
+.viewerForm input {
+  width: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 16px;
+  padding: 14px;
+}
+.viewerForm small,
+.viewerForm p,
+.viewerPanel p,
+.viewerPanel small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.viewerChoices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 25px auto;
+  max-width: 680px;
+}
+.viewerChoices > * {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 14px;
+  font-weight: 650;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 17px 20px;
+  min-height: 66px;
+  line-height: 1.25;
+}
+.viewerChoices > *:hover {
+  background: #2b2b32;
+}
+.viewerChoices svg,
+.viewerPanel svg {
+  flex: none;
+}
+.viewerChoices [aria-pressed='true'] {
+  background: #370e1b;
+  border-color: var(--red);
+}
+.viewerChoices [aria-pressed='true'] svg {
+  color: var(--red);
+}
+.helpChoices svg:last-child {
+  margin-left: auto;
+}
+.viewerPanel {
+  padding: clamp(18px, 3vw, 32px);
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  width: min(100%, 560px);
+  margin: auto;
+}
+.viewerPanel > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  padding-bottom: 15px;
+  flex-wrap: wrap;
+}
+.viewerPanel > div strong,
+.viewerPanel > div button {
+  margin-left: auto;
+}
+.viewerPanel small {
+  display: block;
+}
+.viewerSteps {
+  gap: 7px;
+  margin-bottom: 32px;
+}
+.viewerSteps i {
+  background: #ffffff25;
+  height: 4px;
+  width: 52px;
+  border-radius: 4px;
+}
+.viewerSteps i.on {
+  background: var(--red);
+}
+.viewerActions {
+  margin-top: 32px;
+  gap: 12px;
+}
+.viewer .btn,
+.viewerForm .btn {
+  justify-content: center;
+}
+.viewerReport {
+  margin-top: 12px;
+}
+.zap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0;
+}
+.zap .btn {
+  flex: 1;
+  justify-content: center;
+}
+@media (max-width: 600px) {
+  .viewerChoices {
+    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+  .viewerChoices > * {
+    min-height: 50px;
+    padding: 12px 14px;
+  }
+  .viewerActions > * {
+    width: 100%;
+  }
+  .viewerProfiles button {
+    max-width: 115px;
+  }
+  .viewerProfiles strong {
+    font-size: 15px;
+  }
+  .viewerPanel > div button {
+    width: 100%;
+  }
+  .viewerPanel > div {
+    font-size: 14px;
+  }
+  .viewerIcons {
+    gap: 12px;
+  }
+}

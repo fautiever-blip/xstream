@@ -4,7 +4,9 @@ El panel se sirve desde `/admin/`. Los fragmentos de URL abren cada sección des
 
 ## Alcance de la interfaz
 
-Inicio, Analytics, Usuarios, Dispositivos, Catálogo, Películas, Series y Animados mantienen sus consultas y operaciones originales. El inicio distingue el acceso al estudio con la indicación «Vista previa». El resto de las vistas muestra datos de ejemplo. Cambiar de sección descarta las modificaciones de la demostración. Los formularios de prueba no escriben en la API ni en el almacenamiento del navegador.
+Inicio, Analytics, Usuarios, Dispositivos, Catálogo, Películas, Series y Animados mantienen sus consultas y operaciones originales tras el acceso con clave. Desde la pantalla de acceso, «Explorar panel de demostración» abre `/admin/?demo#inicio` con las 54 rutas y sus datos ficticios. El modo de demostración no requiere credenciales, no inicia la sincronización y no utiliza la API. Las fichas, formularios y aprobaciones de las tablas mantienen cambios en memoria al navegar. Recargar reinicia la demostración. Los controles de los resúmenes originales conservan su comportamiento de vista previa.
+
+El menú de perfil permite recorrer 13 roles de ejemplo, cambiar la zona horaria de nuevos registros, alternar el idioma de navegación o mostrar el aviso de Producción. Los permisos, las aprobaciones y el enmascaramiento son simulaciones de interfaz. El contenido y los formularios se presentan en español.
 
 El botón de verificación 2FA en el acceso muestra un diálogo independiente de la autenticación. La verificación de ejemplo nunca inicia una sesión. Los archivos de vídeo que se seleccionan solo se representan en la interfaz. El PIN, DRM, los cobros, la emisión, los permisos, las licencias, las actualizaciones, las campañas y la privacidad del servicio permanecen intactos.
 
@@ -40,3 +42,20 @@ El botón de verificación 2FA en el acceso muestra un diálogo independiente de
 | #estado | Servicios, caché por nodo, avisos y umbral de latencia |
 | #privacidad | Exportación, confirmación de borrado y revisión de avisos de derechos |
 | #calendario | Selector semanal y agenda de cambios editoriales, estrenos y vencimientos |
+
+## Recorridos de demostración
+
+Las rutas de esta tabla se abren después de `/admin/?demo`. Cada fila de datos abre su ficha. Las pestañas del nivel superior admiten enlaces directos.
+
+| Área | Recorrido |
+| --- | --- |
+| Clientes | `#usuarios/aprobaciones` permite elegir altas de PWA y aprobarlas en lote. Desde `#usuarios`, abrir una fila lleva a `#cliente/0842` u otra cuenta con sus operaciones y diagnóstico. |
+| Ventas | `#vendedores` → `#atribucion-ventas` → `#comisiones`. Crear un vendedor, asignarle una campaña y descargar el QR de ejemplo. El enlace utiliza example.com. Las licencias corporativas están en `#b2b-partners`. |
+| Finanzas | `#conciliacion` → `#contabilidad/cierre-mensual` → `#equipo/doble-aprobacion`. Registrar una diferencia, solicitar el cierre y simular la revisión. `#impuestos`, `#royalties` y `#costos-margen` separan las reglas fiscales, los pagos a titulares y la rentabilidad. |
+| Legal | `#legal-contratos` → `#compliance` → `#geopoliticas`. Consultar versiones, excepciones de retención y cobertura. Los expedientes DSAR y DMCA están en `#privacidad`. |
+| Seguridad | `#seguridad-soc`, `#antipirateria`, `#antifraude` y `#secretos-certs` muestran eventos, políticas de protección, revisión de riesgo e inventario por alias. |
+| Infraestructura | `#nodos` → `#cdn-manager` → `#origenes-media`. Revisar estado, tráfico y colas. `#configuracion`, `#backups-releases` y `#logs-incidentes` reúnen cambios, recuperación y guardias. |
+| Editorial | `#catalogo` → ficha → `#editor/XS-14` → `#catalogo-qc`. Revisar vigencia, recursos y errores por popularidad antes de programar un estreno. |
+| Crecimiento y datos | `#monetizacion-avanzada` reúne TVOD, PPV, anuncios y retención. `#reportes-bi` permite definir reportes y `#integraciones` revisar conexiones y reintentar entregas ficticias. |
+
+Las exportaciones CSV y SVG se generan localmente. La opción PDF abre el diálogo de impresión del navegador. La generación QR utiliza qrcode-generator 2.0.4, de Kazuhiko Arase, distribuido en `qr.js` bajo la licencia MIT incluida en `QR-LICENSE.txt`.

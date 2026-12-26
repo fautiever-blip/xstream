@@ -8,6 +8,7 @@
   <link rel="icon" href="/brand-assets/symbol.svg">
   <link rel="stylesheet" href="/admin/panel.css">
   <link rel="stylesheet" href="/admin/views.css">
+  <link rel="stylesheet" href="/admin/workspace.css">
   <script type="module" src="/admin/panel.js"></script>
 </head>
 <body>
@@ -26,7 +27,8 @@
           </div>
           <button type="submit">Entrar al panel <span data-icon="arrow-right"></span></button>
         </form>
-        <button id="two-factor" class="ghost"><span data-icon="fingerprint"></span>Vista previa de verificación 2FA</button>
+        <a class="demo-link" href="?demo#inicio"><span data-icon="eye"></span>Explorar panel de demostración</a>
+        <button id="two-factor" class="ghost"><span data-icon="fingerprint"></span>Acceso corporativo y MFA · Vista previa</button>
       </div>
       <small class="restricted"><span data-icon="lock"></span>Acceso exclusivo para el equipo de Xstream</small>
     </div>
@@ -47,9 +49,12 @@
         <button class="ghost square" id="menu" aria-expanded="false" aria-controls="sidebar" data-icon="squares-four" aria-label="Abrir menú"></button>
         <img class="mobile-logo" src="/brand-assets/logo.svg" alt="Xstream">
         <div class="crumb">Administración <span data-icon="caret-right"></span><span id="group"></span></div>
-        <button id="find" class="secondary" aria-label="Buscar sección"><span data-icon="magnifying-glass"></span><span>Buscar sección</span><kbd>Ctrl K</kbd></button>
-        <a href="#equipo" aria-label="Equipo y acceso" title="Equipo y acceso" data-icon="user-circle"></a>
+        <button id="find" class="secondary" aria-label="Buscar"><span data-icon="magnifying-glass"></span><span>Buscar</span><kbd>Ctrl K</kbd></button>
+        <button class="ghost" id="environment" hidden>Staging</button>
+        <button class="ghost square" id="alerts" data-icon="bell" aria-label="Notificaciones"></button>
+        <button id="profile" class="ghost square" aria-label="Equipo y preferencias" data-icon="user-circle"></button>
       </header>
+      <div id="danger" hidden>Producción · Entorno simulado, sin operaciones reales</div>
       <div class="content">
         <div class="intro"><h1 id="view-title" tabindex="-1">Inicio</h1><small id="sync"></small>
           <span class="preview" hidden><span data-icon="eye"></span>Vista previa · Datos de ejemplo</span>

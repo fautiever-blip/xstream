@@ -1,9 +1,10 @@
 import { Select } from './Select'
 import { useState, useEffect, useRef } from 'react'
 import type Hls from 'hls.js'
-import { AccessError } from './api'
+import { AccessError, ScreenLimitError } from './api'
 import { canPlayHevc, createEngine, preloadHlsEngine } from './hls'
 import { watchPlayback } from './telemetry'
+import { Report } from './Viewer'
 import { addresses, takeWarm, warmUp, type Warm } from './warm'
 import {
   base,
@@ -289,6 +290,7 @@ function Player({ v, episode }: { v: Item; episode: number }) {
         fallbackUrl = source.fallback
         await attach(source.url, warm)
       } catch (e) {
+        if (!ac.signal.aborted && e instanceof ScreenLimitError) location.hash = '#/limite'
         if (!ac.signal.aborted && !(e instanceof AccessError)) watch.error(e)
         report((e as Error).message)
       }
@@ -496,6 +498,7 @@ export default function Details({
               )}
               <Save v={v} />
             </div>
+            <Report title={title(v)} contentId={v.contentId} episode={series(v)?targetEp:undefined}/>
             {v.description && <p>{v.description}</p>}
             <dl>
               {[

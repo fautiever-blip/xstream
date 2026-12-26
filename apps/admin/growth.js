@@ -45,7 +45,7 @@ export function campanas() {
       <strong id="push-title">Esta noche en Xstream</strong><p id="push-body">Vuelve a Hawkins. Ya puedes ver Stranger Things.</p></div></div>` +
       row(icon('users'), detail('Audiencia', '<span id="target">Plan Casa</span>'))))
 }
-const versions = [['Roku', '0.4', '0.3', 85], ['Android TV', '0.4', '0.4', 100], ['Web', '1.2', '1.1', 60]]
+const versions = [['Roku', '0.7.2', '0.7', 85], ['Android TV', '0.7.1', '0.7', 100], ['Web', '1.2', '1.1', 60]]
 export function versiones() {
   return split(box('Versiones de aplicaciones', versions.map(([name, v, min, pct], i) =>
     row(icon(['television-simple', 'monitor-play', 'desktop'][i]), `<div class="grow">${detail(name + ' · v' + v, 'Mínima permitida · v' + min)}${progress('Despliegue', pct + ' %', pct)}</div>`,

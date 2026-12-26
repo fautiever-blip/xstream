@@ -2,6 +2,7 @@ import { getFacets, preloadMedia } from './api'
 import { preloadHlsEngine } from './hls'
 import { Select } from './Select'
 import { loadGuide, playableStation, stationLink, type Station } from './live'
+import { tuneRoute } from './navigation'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import { getVod, genreLabel, enrich, selection, series, tags, normalize, title, type Item } from './catalog'
 import { Card, Empty, Icon, Loader, Modal, Notice, Art, later, useApp } from './ui'
@@ -290,6 +291,7 @@ export function Browse({ route, slug }: { route: string; slug: string }) {
     </div>
   )
 }
+function elevatePlayer(){(document.activeElement as HTMLElement)?.blur?.()}
 export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; channelId: string }) {
   const [q, search] = useState(''),
     [fav, setFav] = useState(favoritesOnly),
@@ -322,11 +324,10 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
     return () => window.clearTimeout(hoverTimer.current)
   }, [])
   useEffect(() => {
+    // Mantener filtros y posición al pasar de la guía a la señal y entre canales.
+    if (channelId && !favoritesOnly) return
     setFav(favoritesOnly)
-    setOnly('')
-    search('')
-    extend(36)
-  }, [favoritesOnly])
+  }, [favoritesOnly,channelId])
   useEffect(() => {
     set(null)
   }, [channelId])
@@ -373,6 +374,8 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
     }
   }
   const current = playable.find((c) => encodeURIComponent(c.channelCode) === channelId)
+  const sentinel=useRef<HTMLDivElement>(null)
+  const grid=useRef<HTMLDivElement>(null)
   const visible = useMemo(
     () =>
       channels.filter(
@@ -383,10 +386,19 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
       ),
     [fav, channels, q, favorites, only],
   )
+  useEffect(()=>{
+    if(!sentinel.current)return
+    const observer=new IntersectionObserver(entries=>{
+      if(entries[0].isIntersecting) extend(n=>n+36)
+    },{root:document.querySelector('main'),rootMargin:'320px'})
+    observer.observe(sentinel.current)
+    return ()=>observer.disconnect()
+  },[limit,visible,busy])
+  const filtered=useMemo(()=>visible.filter(playableStation),[visible])
   return (
     <div className="wrap page live">
       {error && <Notice retry={() => retry(attempt + 1)}>{error}</Notice>}
-      {current && <LivePlayer station={current} stations={playable} />}
+      {current && <LivePlayer station={current} stations={filtered.includes(current)?filtered:playable} />}
       {!current && channelId && !favoritesOnly && !busy && !error && (
         <div className="notice">
           <Icon name="warning-circle" />
@@ -451,17 +463,25 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
           }
         />
       ) : (
-        <div className="channels">
-          {visible.slice(0, limit).map((c) => (
+        <div className="channels" ref={grid}>
+          {visible.slice(0, limit).map((c,index) => (
             <div className={'channel' + (playableStation(c) ? ' ready' : '')} key={c.channelCode}>
               <button
                 aria-label={(playableStation(c) ? 'Ver en vivo ' : 'Ficha de ') + c.name}
                 onPointerEnter={() => scheduleChannelPreload(c)}
                 onFocus={() => scheduleChannelPreload(c)}
+                onKeyDown={e=>{
+                  if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return
+                  e.preventDefault()
+                  const next=(index+(e.key==='ArrowDown'?1:-1)+visible.length)%visible.length
+                  if(next>=limit)extend(next+36)
+                  requestAnimationFrame(()=>grid.current?.children[next]?.querySelector('button')?.focus())
+                }}
                 onClick={() => {
                   if (playableStation(c)) {
                     if (c === current) document.querySelector('main')?.scrollTo({ top: 0 })
-                    else location.hash = stationLink(c.channelCode)
+                    else tuneRoute(stationLink(c.channelCode))
+                    elevatePlayer()
                   } else set(c)
                 }}
               >
@@ -485,9 +505,7 @@ export function Live({ favoritesOnly, channelId }: { favoritesOnly: boolean; cha
         </div>
       )}
       {visible.length > limit && (
-        <button className="btn secondary load" onClick={() => extend(limit + 36)}>
-          Más canales
-        </button>
+        <div ref={sentinel} className="liveCount" role="status">Cargando más canales…</div>
       )}
       {selected && (
         <Modal title={selected.name} close={() => set(null)}>

@@ -83,7 +83,12 @@ public final class TvActivity extends Activity {
   FrameLayout host, canvas, page, fixed, scrolling, pair;
   PlayerView video;
   FrameLayout liveBanner;
-  boolean browsing, previewPending, fromFull;
+  boolean browsing, previewPending;
+  ChannelWindow channels;
+  ViewerScreens screens;
+  boolean changingSection,enterSection;
+  int startupMs=-1;
+  String activeCodec="";
   int tuneEpoch;
   final Runnable hideBanner = () -> liveBanner.setVisibility(View.GONE);
   ExoPlayer player;
@@ -210,6 +215,9 @@ public final class TvActivity extends Activity {
     notice.setBackgroundColor(0xff25252d);
     notice.setVisibility(View.GONE);
     image(page, 720, 456, 480, 122, "logo");
+    screens=new ViewerScreens(this);
+    notice.bringToFront();
+    screens.open("profiles");
     load();
   }
 
@@ -418,6 +426,7 @@ public final class TvActivity extends Activity {
   }
 
   void load() {
+    if(!overlay)channels=null;
     ui.removeCallbacks(firePreload);
     pendingPreload = null;
     String screen = state.optString("page");
@@ -427,7 +436,6 @@ public final class TvActivity extends Activity {
     if (!guide && !overlay && (browsing || previewPending)) {
       release();
       showPage();
-      fromFull = false;
     }
     JSONObject body = obj("client", 6, "hevc", hevcSupported);
     if (guide && isChannel()) put(body, "tuned", playing.optString("item"));
@@ -452,6 +460,7 @@ public final class TvActivity extends Activity {
         body,
         data -> {
           if (generation != epoch) return;
+          changingSection=false;
           busy = false;
           failed = data.optJSONArray("nodes") == null;
           if (failed) {
@@ -462,6 +471,12 @@ public final class TvActivity extends Activity {
           view = data;
           prefs = data.optString("prefs", "000000");
           draw();
+          if (data.optBoolean("liveGuide") && actions.containsKey("channel0"))
+            channels=new ChannelWindow(this);
+          if(enterSection) {
+            enterSection=false;
+            enterContent();
+          }
           if (data.optBoolean("liveGuide")) {
             if (!data.optBoolean("linked") && isChannel()) {
               release();
@@ -586,6 +601,8 @@ public final class TvActivity extends Activity {
   }
 
   void navigate(JSONObject next, String op) {
+    changingSection=false;
+    enterSection=false;
     if (op.equals("home")) stack.clear();
     if (op.equals("go")) {
       if (stack.size() >= 24) stack.removeFirst();
@@ -598,6 +615,9 @@ public final class TvActivity extends Activity {
   }
 
   void back() {
+    changingSection=false;
+    enterSection=false;
+    if(channels!=null)channels.pending=-1;
     if (linking) {
       linking = false;
       pair.setVisibility(View.GONE);
@@ -619,21 +639,20 @@ public final class TvActivity extends Activity {
       resumeVideo();
       return;
     }
-    if (browsing && fromFull && !stack.isEmpty() && isChannel()) {
-      fromFull = false;
-      Entry prior = stack.removeLast();
-      state = prior.state;
-      focus = prior.focus;
-      fullChannel();
-      return;
-    }
     if (isChannel() && !overlay && !browsing) {
       showGuide();
+      put(state,"origin","0201");
+      focus="";
       load();
       return;
     }
     if (player != null && !overlay && !browsing) {
       stopVideo();
+      return;
+    }
+    if(state.optString("page").equals("0201") && !focus.startsWith("nav") && actions.containsKey("nav1")){
+      focus="nav1";
+      outline();
       return;
     }
     if (!stack.isEmpty()) {
@@ -829,6 +848,7 @@ public final class TvActivity extends Activity {
                   pair.setVisibility(View.GONE);
                   load();
                   toast("Android TV vinculado");
+                  screens.open("profiles");
                 } else if (r.optInt("_status") == 410 || r.optInt("_status") == 403) {
                   pair.removeAllViews();
                   linking = false;
@@ -846,7 +866,7 @@ public final class TvActivity extends Activity {
         player
             .getTrackSelectionParameters()
             .buildUpon()
-            .setPreferredAudioLanguage(languages[prefs.charAt(0) - '0'])
+            .setPreferredAudioLanguage(screens.audioLanguage(languages[prefs.charAt(0) - '0']))
             .setPreferredTextLanguage(languages[prefs.charAt(2) - '0'])
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, prefs.charAt(1) == '1')
             .build());
@@ -908,7 +928,6 @@ public final class TvActivity extends Activity {
 
   void fullChannel() {
     browsing = false;
-    fromFull = false;
     video.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
     hidePage();
     player.play();
@@ -921,7 +940,7 @@ public final class TvActivity extends Activity {
     label(liveBanner,1600,854,190,56,android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()).toString(),
         32,"FAFAFC","DMSans-Bold","right");
     image(liveBanner,118,949,42,42,"television-simple");
-    label(liveBanner,182,940,1510,62,"OK   Guía de canales          Menú   Idioma          Atrás   Volver",
+    label(liveBanner,182,940,1510,62,"↑ ↓   Cambiar canal       OK   Guía       Menú   Opciones y ayuda       Atrás   Volver",
         28,"FAFAFC","DMSans-Medium","left");
     liveBanner.setVisibility(View.VISIBLE);
     ui.removeCallbacks(hideBanner);
@@ -966,6 +985,10 @@ public final class TvActivity extends Activity {
           if (epoch != tuneEpoch) return;
           previewPending = false;
           if (!preview) busy = false;
+          if("concurrency_limit".equals(r.optString("code"))||"screen_limit".equals(r.optString("code"))){
+            if(channels!=null && browsing)channels.paint();
+            screens.open("limit");return;
+          }
           if (r.optInt("_status") == 403 && !stream.isEmpty()) {
             leavePrivate();
             toast("Vuelve a verificar el PIN");
@@ -983,11 +1006,14 @@ public final class TvActivity extends Activity {
           fallbackPath = useHevc && h264Path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8") ? h264Path : "";
           if (!(path.matches("/hls_h264/[A-Za-z0-9_-]{43}\\.m3u8") || path.matches("/api/v1/media/[A-Za-z0-9_-]{43}/master\\.m3u8"))) {
             if (action.optBoolean("guide")) put(state,"manual",true);
+            if(channels!=null && browsing)channels.paint();
             toast(live ? "Canal temporalmente no disponible" : "No se pudo iniciar el vídeo.");
             return;
           }
           if (player != null) release();
           playing = action;
+          startupMs=-1;
+          activeCodec=useHevc?"HEVC":"H.264";
           video.setUseController(!action.optBoolean("guide"));
           OkHttpDataSource.Factory http =
               new OkHttpDataSource.Factory(mediaHttp)
@@ -1009,6 +1035,7 @@ public final class TvActivity extends Activity {
                   if (!firstFrameSent) {
                     firstFrameSent = true;
                     int startup = (int) Math.max(0L, Math.min(180000L, SystemClock.elapsedRealtime() - playStartMs));
+                    startupMs=startup;
                     request("events", obj("name", "first_frame", "startup_ms", startup), ignored -> {});
                   }
                 }
@@ -1016,6 +1043,7 @@ public final class TvActivity extends Activity {
                 public void onPlayerError(PlaybackException e) {
                   if (!fallbackPath.isEmpty() && !triedFallback && player != null) {
                     triedFallback = true;
+                    activeCodec="H.264";
                     firstFrameSent = false;
                     MediaItem fb = MediaItem.fromUri(HOST + fallbackPath);
                     if (live) player.setMediaItem(fb);
@@ -1109,6 +1137,40 @@ public final class TvActivity extends Activity {
     else load();
   }
 
+  void enterContent(){
+    String target=actions.containsKey(last)?last:view.optString("focus");
+    if(target.startsWith("nav"))return;
+    focus=target;
+    outline();
+  }
+
+  boolean followRail(String next){
+    if(!next.startsWith("nav")||!actions.containsKey(next))return false;
+    JSONObject act=actions.get(next).optJSONObject("action");
+    JSONObject dest=act.optJSONObject("state");
+    if(dest==null || act.optString("op").equals("go") || dest.optString("page").equals(state.optString("page")))return false;
+    if("home".equals(act.optString("op")))stack.clear();
+    focus=next;
+    last="";
+    state=dest;
+    changingSection=true;
+    enterSection=false;
+    outline();
+    load();
+    return true;
+  }
+
+  void videoOptions(){
+    player.pause();
+    beforeVideo=new Entry(state,focus);
+    videoDepth=stack.size();
+    overlay=true;
+    page.setVisibility(View.VISIBLE);
+    frame.setVisibility(View.VISIBLE);
+    navigate(obj("page",playing.has("stream")?"0409":"0408","item",playing.optString("item"),
+        "episode",playing.optInt("episode"),"offset",(playing.optInt("episode")-1)/9*9),"replace");
+  }
+
   @Override
   public boolean dispatchKeyEvent(KeyEvent event) {
     int code = event.getKeyCode();
@@ -1119,6 +1181,7 @@ public final class TvActivity extends Activity {
     }
     if (event.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event);
     if (event.getRepeatCount() > 0 && (ok || code == 4 || code == 82)) return true;
+    if(screens!=null && screens.visible()){screens.key(code,ok);return true;}
     if (code == 4) {
       back();
       return true;
@@ -1127,36 +1190,35 @@ public final class TvActivity extends Activity {
       if (ok) link();
       return true;
     }
+    if(busy && changingSection && focus.startsWith("nav") && actions.containsKey(focus)){
+      if(code==19||code==20){
+        String next=actions.get(focus).optJSONObject("edges").optString(code==19?"up":"down");
+        if(!followRail(next)&&actions.containsKey(next)){focus=next;outline();}
+      }else if(code==22||ok)enterSection=true;
+      return true;
+    }
     if (busy) return true;
     if (isChannel() && !overlay && !browsing && code != 82) {
-      if (ok || code == 21 || code == 19 || code == 20 || code == 166 || code == 167) {
+      if(code==19||code==20||code==166||code==167){
+        if(channels!=null)channels.move(code==19||code==166?1:-1,true);
+      } else if (ok || code == 21) {
         browsing = true;
         hideBanner.run();
-        fromFull = true;
-        navigate(obj("page","0302","origin","0201"), "go");
+        boolean home=state.optString("page").equals("0201");
+        if(home)navigate(obj("page","0302","origin","0201"),"go");
+        else {
+          showGuide();
+          if(!view.optBoolean("liveGuide"))load();
+          else if(channels!=null)channels.paint();
+        }
       } else fullChannel();
       return true;
     }
     if (player != null && !overlay && !browsing) {
       hideBanner.run();
       if (code == 82 || code == 20) {
-        player.pause();
-        beforeVideo = new Entry(state, focus);
-        videoDepth = stack.size();
-        overlay = true;
-        page.setVisibility(View.VISIBLE);
-        frame.setVisibility(View.VISIBLE);
-        navigate(
-            obj(
-                "page",
-                playing.has("stream") ? "0409" : "0408",
-                "item",
-                playing.optString("item"),
-                "episode",
-                playing.optInt("episode"),
-                "offset",
-                (playing.optInt("episode") - 1) / 9 * 9),
-            "replace");
+        if(code==82)screens.open("player");
+        else videoOptions();
         return true;
       }
       return super.dispatchKeyEvent(event);
@@ -1173,13 +1235,16 @@ public final class TvActivity extends Activity {
       }
       if (overlay) { resumeVideo(); return true; }
       if (!privateAccess.isEmpty()) { leavePrivate(); return true; }
-      navigate(obj("page", "0801"), "go");
+      screens.open("menu");
       return true;
     }
     JSONObject control = actions.get(focus);
     if (control == null) return true;
     JSONObject act = control.optJSONObject("action");
     if (ok) {
+      if(focus.equals("tool3")){screens.open("menu");return true;}
+      if(focus.startsWith("nav") && act.optJSONObject("state")!=null &&
+          state.optString("page").equals(act.optJSONObject("state").optString("page"))){enterContent();return true;}
       execute(act);
       return true;
     }
@@ -1195,8 +1260,17 @@ public final class TvActivity extends Activity {
     String dir =
         code == 19 ? "up" : code == 20 ? "down" : code == 21 ? "left" : code == 22 ? "right" : "";
     if (dir.isEmpty()) return super.dispatchKeyEvent(event);
+    if(channels!=null && focus.startsWith("channel") && code==22){
+      screens.open("issue");return true;
+    }
+    if(channels!=null && focus.startsWith("channel") && (code==19||code==20)){
+      channels.move(code==20?1:-1,false);return true;
+    }
     String next = control.optJSONObject("edges").optString(dir);
-    if ("@ok".equals(next)) execute(act);
+    if(focus.startsWith("nav")&&(code==19||code==20)&&followRail(next))return true;
+    if ("@ok".equals(next)&&focus.startsWith("nav")&&act.optJSONObject("state")!=null&&
+        state.optString("page").equals(act.optJSONObject("state").optString("page")))enterContent();
+    else if ("@ok".equals(next)) execute(act);
     else {
       if ("@last".equals(next)) next = actions.containsKey(last) ? last : view.optString("focus");
       if (actions.containsKey(next)) focus = next;

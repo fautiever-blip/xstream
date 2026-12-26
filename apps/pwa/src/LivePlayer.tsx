@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
-import { AccessError, SignalUnavailable, preloadMedia } from './api'
+import { AccessError, ScreenLimitError, SignalUnavailable, preloadMedia } from './api'
 import { createEngine } from './hls'
 import { Select } from './Select'
 import { type Station, resolveSignal, stationLink } from './live'
 import { watchPlayback } from './telemetry'
 import { Empty, Loader, Icon, useApp } from './ui'
+import { Report } from './Viewer'
+import { tuneRoute, leaveGuidePlayer } from './navigation'
 
 function Broadcast({ station, alternate }: { station: Station; alternate?: Station }) {
   const media = useRef<HTMLVideoElement>(null)
@@ -39,8 +41,10 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
     setLevels({})
     delayed(false)
     delete video.dataset.startupMs
+    delete video.dataset.codec
     function failed(reason: unknown = 'tiempo de espera') {
       if (!active || ac.signal.aborted) return
+      if (reason instanceof ScreenLimitError) location.hash = '#/limite'
       window.clearTimeout(deadline)
       window.clearTimeout(healthy)
       ac.abort()
@@ -120,6 +124,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
       })
       if (!active || ac.signal.aborted) return
       if (!url) return failed()
+      if(url.includes('/hls_h264/'))video.dataset.codec='H.264'
       stalled()
       const player = await createEngine(video, ac.signal, { live: true })
       if (!active || ac.signal.aborted) return
@@ -133,6 +138,8 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
         if (e.fatal) failed(e.details + ' ' + (e.response?.code || ''))
       })
       hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+        const codec=data.levels[0]?.videoCodec
+        if(codec)video.dataset.codec=/hvc|hev/i.test(codec)?'HEVC':/avc/i.test(codec)?'H.264':codec
         const options: Record<string, string> = {}
         if (data.levels.length < 2) return
         data.levels.forEach((level, index) => {
@@ -204,7 +211,7 @@ function Broadcast({ station, alternate }: { station: Station; alternate?: Stati
               Reintentar
             </button>
             {alternate && !(error instanceof AccessError) && (
-              <a className="btn secondary" href={stationLink(alternate.channelCode)}>
+              <a className="btn secondary" href={stationLink(alternate.channelCode)} onClick={e=>{e.preventDefault();tuneRoute(stationLink(alternate.channelCode))}}>
                 Probar {alternate.name}
               </a>
             )}
@@ -251,19 +258,37 @@ export function LivePlayer({ station, stations }: { station: Station; stations: 
     s.channelCode !== station.channelCode && s.name !== station.name && baseName(s) === baseName(station))
   const { favorites, favorite } = useApp(),
     saved = favorites.includes(station.channelCode)
+  function zap(delta:number){
+    const index=stations.findIndex(s=>s.channelCode===station.channelCode)
+    const next=stations[(index+delta+stations.length)%stations.length]
+    if(next)tuneRoute(stationLink(next.channelCode))
+  }
+  useEffect(()=>{
+    function keys(e:KeyboardEvent){
+      if(e.defaultPrevented||e.ctrlKey||e.altKey||e.metaKey||document.querySelector('dialog[open], [role=listbox]'))return
+      if(e.target instanceof Element&&e.target.closest('input,textarea,select,nav,header,.channels,[role=combobox]'))return
+      if(e.key==='Escape'&&!document.fullscreenElement){e.preventDefault();leaveGuidePlayer();return}
+      if(!['ArrowUp','ArrowDown','ChannelUp','ChannelDown'].includes(e.key))return
+      e.preventDefault()
+      if(!e.repeat)zap(e.key.endsWith('Up')?1:-1)
+    }
+    window.addEventListener('keydown',keys)
+    return ()=>window.removeEventListener('keydown',keys)
+  },[station,stations])
   return (
     <section className="liveStage">
-      <a href="#/tv" className="back">
+      <a href="#/tv" className="back" onClick={e=>{e.preventDefault();leaveGuidePlayer()}}>
         <Icon name="arrow-left" />
         Volver a la guía
       </a>
       <div className="watchLayout">
-        <Broadcast station={station} alternate={alternate} key={station.channelCode} />
+        <Broadcast station={station} alternate={alternate} />
         <div className="info watching">
           <span className="signal">
             {station.preview ? 'Señal pública · Prueba local' : 'TV en vivo'}
           </span>
           <h1>{station.name}</h1>
+          {stations.length>1&&<div className="zap"><button className="btn secondary" onClick={()=>zap(-1)}>↓ Anterior</button><button className="btn secondary" onClick={()=>zap(1)}>↑ Siguiente</button></div>}
           {station.description && <p>{station.description}</p>}
           <button
             className="btn secondary"
@@ -279,9 +304,10 @@ export function LivePlayer({ station, stations }: { station: Station; stations: 
             options={Object.fromEntries(stations.map((c) => [c.channelCode, c.name]))}
             value={station.channelCode}
             set={(key) => {
-              location.hash = stationLink(key)
+              tuneRoute(stationLink(key))
             }}
           />
+          <Report title={station.name} contentId={station.channelKey||station.channelCode}/>
         </div>
       </div>
     </section>

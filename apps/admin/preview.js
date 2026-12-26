@@ -1,4 +1,4 @@
-import { icon, line, detail, label, tool, btn, field, notice, scene, movies, progress, esc } from './ui.js'
+import { icon, line, detail, label, tool, btn, field, notice, scene, movies, progress, esc, select } from './ui.js'
 import { equipo, cliente, planes, pagos, sesiones, soporte, conversation, operationDialog } from './operations.js'
 import { editor, subida, licencias, portada, canales, edades, calendario, episodes, banners, billboard, ageCatalog, agenda, studioDialog } from './studio.js'
 import { negocio, calidad, campanas, versiones, pruebas, estado, privacidad, growthDialog } from './growth.js'
@@ -101,7 +101,17 @@ export function setupPreview(notify) {
     $('#still').src = scene(id)
     $('#film').textContent = movies[id]
   }
-  $('#two-factor').onclick = verify
+  $('#two-factor').onclick = () => dialog('Acceso corporativo',notice('Solo demostración. Usa los datos ficticios precargados.')+
+    field('Correo de trabajo','equipo@example.com','email','readonly')+field('Contraseña de ejemplo','demostracion','password','readonly autocomplete="off"')+
+    select('Proveedor',['Cuenta individual','Google Workspace · OIDC','Okta · SAML 2.0','Azure AD · OIDC','Acceso de emergencia'])+
+    select('Segundo factor',['TOTP','Passkey / WebAuthn','YubiKey','Código de respaldo'],'id="factor"'),
+    'Continuar',()=>{
+      const method=$('#factor').value
+      if(method==='TOTP') return verify()
+      dialog(method,notice('Simulación sin acceso a dispositivos ni credenciales.')+
+        (method==='Código de respaldo'?field('Código de prueba','XS-DEMO','text','readonly'):icon('fingerprint','depth')),'Simular verificación',()=>
+        dialog('Verificación de ejemplo completada','<a class="demo-link" href="?demo#inicio">Explorar demostración</a>'))
+    })
   $('#reveal').onclick = () => {
     const hidden = $('#key').type === 'password'
     $('#key').type = hidden ? 'text' : 'password'
