@@ -7,9 +7,13 @@ proxy=/opt/xstream-platform/tools/caddy-2.11.9/caddy
 config=/opt/xstream-platform/current/deploy/Caddyfile
 install -d -o root -g root -m 0700 "$destination"
 next=$(mktemp -d "$destination/next.XXXXXXXX")
-trap 'rm -f "$next/privkey.pem" "$next/fullchain.pem"; rmdir "$next"' EXIT
+trap 'rm -f "$next/privkey.pem" "$next/fullchain.pem" "$next/admin.pem" "$next/admin.key"; rmdir "$next"' EXIT
 for file in fullchain.pem privkey.pem; do
     install -o root -g root -m 0600 "$lineage/$file" "$next/$file"
+done
+# El del panel lo emite Cloudflare y no se renueva aquí, pero la configuración también lo lee.
+for file in admin.pem admin.key; do
+    install -o root -g root -m 0600 "$destination/$file" "$next/$file"
 done
 CREDENTIALS_DIRECTORY="$next" "$proxy" validate --config "$config" --adapter caddyfile
 mv "$next/fullchain.pem" "$destination/fullchain.pem"

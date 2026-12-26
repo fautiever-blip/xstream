@@ -13,6 +13,8 @@ StateDirectory=xstream-edge
 StateDirectoryMode=0700
 LoadCredential=fullchain.pem:/etc/xstream-edge/tls/fullchain.pem
 LoadCredential=privkey.pem:/etc/xstream-edge/tls/privkey.pem
+LoadCredential=admin.pem:/etc/xstream-edge/tls/admin.pem
+LoadCredential=admin.key:/etc/xstream-edge/tls/admin.key
 Environment=XDG_DATA_HOME=/var/lib/xstream-edge
 Environment=XDG_CONFIG_HOME=/var/lib/xstream-edge
 ExecStart=/opt/xstream-platform/tools/caddy-2.11.9/caddy run --config /opt/xstream-platform/current/deploy/Caddyfile --adapter caddyfile

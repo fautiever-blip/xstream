@@ -31,7 +31,7 @@ from .store import Store
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from .packed import build, pack, packed_json
-from . import library, thumbs, tv_media
+from . import access, library, thumbs, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -290,8 +290,12 @@ def create_app(db=CATALOG_DB, state_db=None):
         )
 
     app.add_middleware(BodyLimit)
+    gate = access.from_env()
 
     def admin(request: Request, credentials: Credentials):
+        # Lo que llega por el proxy trae X-Forwarded-For. Un túnel SSH a este puerto no, y le basta la clave.
+        if gate and request.headers.get("x-forwarded-for"):
+            gate.email(request)
         key = os.getenv("XSTREAM_ADMIN_TOKEN", "")
         if len(key) < 32:
             raise HTTPException(503, "Administración pendiente de configurar")

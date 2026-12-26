@@ -96,12 +96,32 @@ http://:8088 {
 https://ogcorps.com:8443 {
 	header X-Xstream-Origin-TLS enabled
 	tls {$CREDENTIALS_DIRECTORY}/fullchain.pem {$CREDENTIALS_DIRECTORY}/privkey.pem
-	@admin path /admin /admin/* /brand-assets/* /api/v1/admin/*
+	# El panel vive en su propio subdominio, detrás de Cloudflare Access.
+	@admin path /admin /admin/* /brand-assets /brand-assets/* /api/v1/admin /api/v1/admin/*
 	handle @admin {
 		header Cache-Control "no-store"
-		import platform_api
+		respond 404
 	}
 	handle {
 		import public_xstream
+	}
+}
+
+https://admin.ogcorps.com:8443 {
+	tls {$CREDENTIALS_DIRECTORY}/admin.pem {$CREDENTIALS_DIRECTORY}/admin.key
+	header {
+		Cache-Control "no-store"
+		Content-Security-Policy "frame-ancestors 'none'"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options nosniff
+		X-Robots-Tag "noindex, nofollow"
+	}
+	redir / /admin/ 302
+	@panel path /admin /admin/* /brand-assets/* /api/v1/admin/* /api/v1/catalog /api/v1/catalog/facets
+	handle @panel {
+		import platform_api
+	}
+	handle {
+		respond 404
 	}
 }

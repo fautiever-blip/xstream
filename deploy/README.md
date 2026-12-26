@@ -23,7 +23,19 @@ Para tener otra copia fuera del servidor, ejecuta en un PC con Windows y acceso 
 
 ## Panel
 
-Abre [Administración de Xstream](https://ogcorps.com/admin/). Usa una credencial de administración desde el almacén seguro de la organización. El panel conserva la clave en memoria mientras está abierto. Para activar GA4 configura `XSTREAM_GA4_PROPERTY_ID` y `GOOGLE_APPLICATION_CREDENTIALS` en el mismo archivo del entorno y permite al usuario del servicio leer el JSON fuera del repositorio.
+Abre [Administración de Xstream](https://admin.ogcorps.com/). Cloudflare Access pide primero un código que envía al correo autorizado; después el panel pide su clave. Usa una credencial de administración desde el almacén seguro de la organización. El panel conserva la clave en memoria mientras está abierto. Para activar GA4 configura `XSTREAM_GA4_PROPERTY_ID` y `GOOGLE_APPLICATION_CREDENTIALS` en el mismo archivo del entorno y permite al usuario del servicio leer el JSON fuera del repositorio.
+
+`https://ogcorps.com/admin/` responde 404: el dominio principal no sirve ni el panel ni su API.
+
+Para montarlo en otro servidor o dominio:
+
+1. En Cloudflare One crea una aplicación de Access para `admin.<dominio>` completa, con una política Allow que solo incluya los correos autorizados. Créala antes que el DNS.
+2. Genera la clave en el servidor (`/etc/xstream-edge/tls/admin.key`, root y permisos 600) y con su CSR pide un certificado en SSL/TLS → Origin Server. Guárdalo como `admin.pem` en la misma carpeta. Solo Cloudflare confía en él; caduca en diciembre de 2041.
+3. Añade una Configuration Rule con SSL Strict para ese nombre y una redirección de HTTP a HTTPS.
+4. En `/etc/xstream-platform/platform.env` pon `XSTREAM_ACCESS_TEAM` (`equipo.cloudflareaccess.com`) y `XSTREAM_ACCESS_AUD` (AUD tag de la aplicación) y reinicia la API y el borde. Con ambas, la API verifica por su cuenta la firma de Access en cada petición de administración. Si falta una, no arranca.
+5. Crea el registro DNS `admin` con el proxy activado.
+
+Para autorizar o quitar a una persona, edita la política «Administradores de Xstream» en Access. Si Cloudflare Access no está disponible, entra por SSH con `ssh -N -L 127.0.0.1:18094:127.0.0.1:8094 xstream` y abre `http://127.0.0.1:18094/admin/`: esa vía solo pide la clave del panel.
 
 ## Versión 0.2
 
