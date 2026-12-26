@@ -81,6 +81,12 @@ class AccessPass(unittest.TestCase):
         self.assertEqual(self.visit(proxied=False), 200)
         self.assertEqual(self.visit(proxied=False, headers={}), 401)
 
+    def test_the_signed_email_reaches_the_change_log(self):
+        headers = KEY | {"X-Forwarded-For": "203.0.113.9", "Cf-Access-Jwt-Assertion": self.token()}
+        self.assertEqual(self.client.post("/api/v1/admin/users", headers=headers, json={"name": "Casa"}).status_code, 201)
+        entry = self.client.get("/api/v1/admin/changes", headers=headers).json()["items"][0]
+        self.assertEqual((entry["actor"], entry["action"]), ("ana@example.com", "user.create"))
+
     def test_refuses_passes_that_are_forged_expired_or_for_something_else(self):
         now, good = int(time.time()), self.token()
         head, body, _ = good.split(".")

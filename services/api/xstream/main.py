@@ -4,7 +4,6 @@ import json
 import os
 import re
 import secrets
-import sqlite3
 from contextlib import asynccontextmanager
 from datetime import date
 from functools import lru_cache
@@ -27,11 +26,11 @@ from .accounts import (Attempts, account_context, forgive, hash_password, limit 
                        router as accounts_router, setup_accounts)
 from .catalog import Catalog
 from .config import CATALOG_DB
-from .store import Store
+from .store import Store, issue_device
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from .packed import build, pack, packed_json
-from . import access, library, thumbs, tv_media
+from . import access, changes, library, thumbs, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -151,15 +150,25 @@ class PrivateData:
     def __init__(self, app, browser_origins=()):
         self.app, self.browser_origins = app, browser_origins
 
+    def writers(self, path, headers):
+        """Las páginas que pueden escribir en ``path``. El panel tiene la suya y la web no entra en ella."""
+        panel = os.getenv("XSTREAM_ADMIN_ORIGIN", "").rstrip("/")
+        if not (panel and path.startswith("/api/v1/admin/")):
+            return {os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/"), *self.browser_origins}
+        # Por el túnel SSH el panel se abre en este mismo puerto, sin pasar por el proxy.
+        host = headers.get("host", "")
+        direct = "x-forwarded-for" not in headers and re.fullmatch(r"(127\.0\.0\.1|localhost)(:\d+)?", host)
+        return {panel, "http://" + host} if direct else {panel}
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        if scope["method"] not in ("GET", "HEAD", "OPTIONS"):
-            origin = Headers(scope=scope).get("origin")
-            allowed = os.getenv("XSTREAM_PWA_ORIGIN", "https://ogcorps.com").rstrip("/")
-            if origin and origin != allowed and origin not in self.browser_origins:
-                return await JSONResponse({"detail": "Origen no autorizado"}, status_code=403)(scope, receive, send)
         path = scope["path"]
+        if scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+            headers = Headers(scope=scope)
+            origin = headers.get("origin")
+            if origin and origin not in self.writers(path, headers):
+                return await JSONResponse({"detail": "Origen no autorizado"}, status_code=403)(scope, receive, send)
         if not path.startswith(("/api/v1/", "/hls_h264/")) or path.startswith(("/api/v1/catalog", thumbs.PREFIX)):
             return await self.app(scope, receive, send)
 
@@ -199,6 +208,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         setup_media(app.state.store)
         with app.state.store.db() as conn:
             conn.executescript(TV_SCHEMA)
+            conn.executescript(changes.SCHEMA)
         library.setup_library(app.state.store)
         app.state.catalog = Catalog(db) if Path(db).is_file() else None
 
@@ -293,15 +303,15 @@ def create_app(db=CATALOG_DB, state_db=None):
     gate = access.from_env()
 
     def admin(request: Request, credentials: Credentials):
+        """Deja pasar y devuelve el correo de quien entra."""
         # Lo que llega por el proxy trae X-Forwarded-For. Un túnel SSH a este puerto no, y le basta la clave.
-        if gate and request.headers.get("x-forwarded-for"):
-            gate.email(request)
+        actor = gate.email(request) if gate and request.headers.get("x-forwarded-for") else None
         key = os.getenv("XSTREAM_ADMIN_TOKEN", "")
         if len(key) < 32:
             raise HTTPException(503, "Administración pendiente de configurar")
         candidate = credentials.credentials.encode() if credentials else b""
         if secrets.compare_digest(candidate, key.encode()):
-            return
+            return actor
         peer = request.client.host if request.client else ""
         if candidate:
             auth_limit(request, "admin", 12)
@@ -317,7 +327,7 @@ def create_app(db=CATALOG_DB, state_db=None):
                 salt = bytes.fromhex(stored.split(":")[0])
                 if secrets.compare_digest(hash_password(credentials.credentials, salt), stored):
                     forgive(request, "admin")
-                    return
+                    return actor
         raise HTTPException(401, "Acceso de administración requerido")
 
     def device(request: Request, credentials: Credentials):
@@ -351,6 +361,7 @@ def create_app(db=CATALOG_DB, state_db=None):
         return result.json()
 
     operator = [Depends(admin)]
+    Actor = Annotated[str | None, Depends(admin)]
 
     @app.get("/api/v1/health")
     def health(request: Request):
@@ -524,45 +535,68 @@ def create_app(db=CATALOG_DB, state_db=None):
     def analytics():
         return JSONResponse(realtime(), headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/v1/admin/users", dependencies=operator, status_code=201)
-    def create_user(data: UserInput, request: Request):
+    @app.get("/api/v1/admin/changes", dependencies=operator)
+    def change_log(request: Request, before: Annotated[int | None, Query(ge=1)] = None,
+                   limit: Annotated[int, Query(ge=1, le=100)] = 50):
         with request.app.state.store.db() as conn:
-            user = conn.execute("INSERT INTO users(name,enabled) VALUES(?,?)", (data.name, data.enabled))
-            return {"id": user.lastrowid}
+            return JSONResponse(changes.recent(conn, before, limit), headers={"Cache-Control": "no-store"})
 
-    @app.put("/api/v1/admin/users/{key}", dependencies=operator, status_code=204)
-    def update_user(key: int, data: UserInput, request: Request):
+    # Cada cambio lee lo anterior, escribe y se anota en una sola transacción.
+    @app.post("/api/v1/admin/users", status_code=201)
+    def create_user(data: UserInput, request: Request, actor: Actor):
         with request.app.state.store.db() as conn:
-            if not conn.execute("UPDATE users SET name=?,enabled=? WHERE id=?", (
-                data.name, data.enabled, key,
-            )).rowcount:
+            key = conn.execute("INSERT INTO users(name,enabled) VALUES(?,?)", (data.name, data.enabled)).lastrowid
+            changes.record(conn, actor, "user.create", key, data.name, None, data.model_dump())
+            return {"id": key}
+
+    @app.put("/api/v1/admin/users/{key}", status_code=204)
+    def update_user(key: int, data: UserInput, request: Request, actor: Actor):
+        with request.app.state.store.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("SELECT name,enabled FROM users WHERE id=?", (key,)).fetchone()
+            if not old:
                 raise HTTPException(404, "Usuario no encontrado")
+            conn.execute("UPDATE users SET name=?,enabled=? WHERE id=?", (data.name, data.enabled, key))
+            changes.record(conn, actor, "user.update", key, old["name"], old, data.model_dump())
 
-    @app.put("/api/v1/admin/users/{key}/subscription", dependencies=operator, status_code=204)
-    def subscription(key: int, data: SubscriptionInput, request: Request):
-        try:
-            with request.app.state.store.db() as conn:
-                conn.execute("""
-                    INSERT INTO subscriptions VALUES(?,?,?,?)
-                    ON CONFLICT(user_id) DO UPDATE SET plan=excluded.plan,
-                        expires_on=excluded.expires_on, enabled=excluded.enabled
-                """, (key, data.plan, data.expires_on, data.enabled))
-        except sqlite3.IntegrityError as exc:
-            raise HTTPException(404, "Usuario no encontrado") from exc
+    @app.put("/api/v1/admin/users/{key}/subscription", status_code=204)
+    def subscription(key: int, data: SubscriptionInput, request: Request, actor: Actor):
+        with request.app.state.store.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            user = conn.execute("SELECT name FROM users WHERE id=?", (key,)).fetchone()
+            if not user:
+                raise HTTPException(404, "Usuario no encontrado")
+            old = conn.execute("SELECT plan,expires_on,enabled FROM subscriptions WHERE user_id=?", (key,)).fetchone()
+            new = data.model_dump(mode="json")
+            conn.execute("""
+                INSERT INTO subscriptions(user_id,plan,expires_on,enabled) VALUES(?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET plan=excluded.plan,
+                    expires_on=excluded.expires_on, enabled=excluded.enabled
+            """, (key, new["plan"], new["expires_on"], new["enabled"]))
+            changes.record(conn, actor, "subscription.update", key, user["name"], old, new)
 
-    @app.post("/api/v1/admin/devices", dependencies=operator, status_code=201)
-    def create_device(data: DeviceInput, request: Request):
-        try:
-            key, token = request.app.state.store.add_device(data.user_id, data.name, data.platform)
-        except sqlite3.IntegrityError as exc:
-            raise HTTPException(404, "Usuario no encontrado") from exc
+    @app.post("/api/v1/admin/devices", status_code=201)
+    def create_device(data: DeviceInput, request: Request, actor: Actor):
+        with request.app.state.store.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            user = conn.execute("SELECT name FROM users WHERE id=?", (data.user_id,)).fetchone()
+            if not user:
+                raise HTTPException(404, "Usuario no encontrado")
+            key, token, _ = issue_device(conn, data.user_id, data.name, data.platform)
+            changes.record(conn, actor, "device.create", key, data.name, None,
+                           {"user": user["name"], "platform": data.platform})
         return JSONResponse({"id": key, "token": token}, status_code=201, headers={"Cache-Control": "no-store"})
 
-    @app.put("/api/v1/admin/devices/{key}", dependencies=operator, status_code=204)
-    def update_device(key: int, data: Toggle, request: Request):
+    @app.put("/api/v1/admin/devices/{key}", status_code=204)
+    def update_device(key: int, data: Toggle, request: Request, actor: Actor):
         with request.app.state.store.db() as conn:
-            if not conn.execute("UPDATE devices SET enabled=? WHERE id=?", (data.enabled, key)).rowcount:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("""SELECT d.enabled, d.name || ' · ' || u.name AS label
+                                  FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=?""", (key,)).fetchone()
+            if not old:
                 raise HTTPException(404, "Dispositivo no encontrado")
+            conn.execute("UPDATE devices SET enabled=? WHERE id=?", (data.enabled, key))
+            changes.record(conn, actor, "device.update", key, old["label"], old, data.model_dump())
 
     @app.get("/api/v1/admin/catalog-search", dependencies=operator)
     def admin_search(
@@ -578,15 +612,20 @@ def create_app(db=CATALOG_DB, state_db=None):
         return Response(b'{"items":[%b],"total":%d,"offset":%d,"limit":%d}' % (b",".join(rows), total, offset, limit),
                         media_type="application/json", headers={"Cache-Control": "no-store"})
 
-    @app.put("/api/v1/admin/catalog/{key}", dependencies=operator, status_code=204)
-    def edit_catalog(key: str, data: CatalogOverride, request: Request):
-        if catalog(request).get_item(content_id(key)) is None:
+    @app.put("/api/v1/admin/catalog/{key}", status_code=204)
+    def edit_catalog(key: str, data: CatalogOverride, request: Request, actor: Actor):
+        item = catalog(request).get_item(content_id(key))
+        if item is None:
             raise HTTPException(404, "Título no encontrado")
         with request.app.state.store.db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("SELECT featured,hidden FROM catalog_overrides WHERE content_id=?", (key,)).fetchone()
             conn.execute("""
                 INSERT INTO catalog_overrides VALUES(?,?,?) ON CONFLICT(content_id)
                 DO UPDATE SET featured=excluded.featured,hidden=excluded.hidden
             """, (key, data.featured, data.hidden))
+            changes.record(conn, actor, "title.update", key, item.get("name") or key,
+                           old or CatalogOverride().model_dump(), data.model_dump())
 
     if (ROOT / "apps/admin").is_dir():
         app.mount("/admin", StaticFiles(directory=ROOT / "apps/admin", html=True), name="admin")

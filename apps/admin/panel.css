@@ -120,6 +120,9 @@ article,.box,.list>div,#issued,.stream,.poster-edit{background:var(--panel);padd
 #device-key{width:min(100%,380px)}
 .pagination,.actions{display:flex;justify-content:flex-end;gap:12px}
 .pagination,#titles{margin-top:16px}
+.who{text-align:right;overflow-wrap:anywhere}
+.who strong{font-size:14px;font-weight:600}
+.who small{display:block;margin-top:3px}
 #message{position:fixed;bottom:20px;right:20px;max-width:calc(100% - 40px);padding:14px 18px;background:var(--hover);border-left:3px solid var(--ok);box-shadow:0 12px 45px #0009;border-radius:8px;z-index:10}
 #message:empty{display:none}
 #message.error{border-color:var(--error)}
@@ -168,6 +171,7 @@ body:has(dialog[open]),body:has(.open){overflow:hidden}
   .metrics .line{min-height:38px;align-items:flex-start}
   .metrics .icon{width:18px;height:18px}
   .row>.name{flex-basis:100%}
+  .who{flex-basis:100%;padding-left:33px;text-align:left}
   .row button,.fields button{flex:auto}
   .row input:not([type=checkbox]){width:100%}
   dialog{padding:17px}

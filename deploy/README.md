@@ -32,10 +32,12 @@ Para montarlo en otro servidor o dominio:
 1. En Cloudflare One crea una aplicación de Access para `admin.<dominio>` completa, con una política Allow que solo incluya los correos autorizados. Créala antes que el DNS.
 2. Genera la clave en el servidor (`/etc/xstream-edge/tls/admin.key`, root y permisos 600) y con su CSR pide un certificado en SSL/TLS → Origin Server. Guárdalo como `admin.pem` en la misma carpeta. Solo Cloudflare confía en él; caduca en diciembre de 2041.
 3. Añade una Configuration Rule con SSL Strict para ese nombre y una redirección de HTTP a HTTPS.
-4. En `/etc/xstream-platform/platform.env` pon `XSTREAM_ACCESS_TEAM` (`equipo.cloudflareaccess.com`) y `XSTREAM_ACCESS_AUD` (AUD tag de la aplicación) y reinicia la API y el borde. Con ambas, la API verifica por su cuenta la firma de Access en cada petición de administración. Si falta una, no arranca.
+4. En `/etc/xstream-platform/platform.env` pon `XSTREAM_ACCESS_TEAM` (`equipo.cloudflareaccess.com`) y `XSTREAM_ACCESS_AUD` (AUD tag de la aplicación), y `XSTREAM_ADMIN_ORIGIN` (`https://admin.<dominio>`), sin la que el panel podría leer pero no guardar. Reinicia la API y el borde. Con las dos de Access, la API verifica por su cuenta la firma en cada petición de administración. Si falta una de ellas, no arranca.
 5. Crea el registro DNS `admin` con el proxy activado.
 
 Para autorizar o quitar a una persona, edita la política «Administradores de Xstream» en Access. Si Cloudflare Access no está disponible, entra por SSH con `ssh -N -L 127.0.0.1:18094:127.0.0.1:8094 xstream` y abre `http://127.0.0.1:18094/admin/`: esa vía solo pide la clave del panel.
+
+«Registro de cambios» enseña cada cambio hecho desde el panel: quién, cuándo y los valores de antes y después. Quién es el correo que confirma Access. Por el túnel SSH no hay correo y así consta. Se guarda en la tabla `admin_changes` de la base de cuentas, junto con el propio cambio, y entra en la copia diaria. No se puede editar ni borrar desde la API. No incluye lecturas, intentos fallidos ni cambios hechos fuera del panel; las entradas están en Zero Trust → Logs → Access.
 
 ## Versión 0.2
 

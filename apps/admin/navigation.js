@@ -8,6 +8,8 @@ const groups = {
     ['inicio', 'Inicio', 'house'],
     ['analytics', 'Analytics', 'chart-line-up'],
     ['negocio', 'Negocio', 'bank'],
+    // La demostración no usa la API y tiene su propia auditoría en Equipo.
+    ...(demo ? [] : [['cambios', 'Registro de cambios', 'clock-counter-clockwise']]),
   ],
   Gestión: [
     ['usuarios', 'Usuarios', 'users'],
@@ -242,9 +244,9 @@ export function navigate(tab) {
   const preview =
     demo ||
     Object.hasOwn(previews, tab) ||
-    !['inicio', 'analytics', 'usuarios', 'dispositivos', 'catalogo', 'peliculas', 'series', 'animados'].includes(
-      tab,
-    )
+    ![
+      'inicio', 'analytics', 'cambios', 'usuarios', 'dispositivos', 'catalogo', 'peliculas', 'series', 'animados',
+    ].includes(tab)
   $('#preview').innerHTML = preview ? renderBoard(tab, previews[tab], sections) : ''
   if (preview) mountBoard()
   $('.preview').hidden = !preview
@@ -297,7 +299,7 @@ function preferences(redraw) {
     return dialog(
       'Equipo y acceso',
       link('equipo', 'Miembros y permisos') +
-        link('equipo/auditoria', 'Auditoría') +
+        link('cambios', 'Registro de cambios') +
         '<a class="demo-link" href="?demo#inicio">Explorar roles en la demostración</a>',
     )
   const choice = (title, k, options) =>

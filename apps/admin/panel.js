@@ -3,6 +3,7 @@ import { setupPreview } from './preview.js'
 import { home } from './operations.js'
 import { demo, allowed } from './model.js'
 import { setupBoards } from './workspace.js'
+import { changeRow } from './changes.js'
 
 setupPreview(notify)
 const $ = (selector) => document.querySelector(selector)
@@ -201,6 +202,7 @@ function showTab() {
   for (const section of document.querySelectorAll('.admin-view')) {
     section.hidden = section.id !== (demo ? 'preview' : isCatalog ? 'catalogo' : tab)
   }
+  if (tab === 'cambios' && key) showChanges().catch(error => notify(error.message, true))
   if (isCatalog && key) {
     pageOffset = 0
     $('#search').reset()
@@ -208,6 +210,24 @@ function showTab() {
     showPage().catch(error => notify(error.message, true))
   }
 }
+let oldestChange
+async function showChanges(older = false) {
+  const current = key
+  const page = await request('admin/changes' + (older ? '?before=' + oldestChange : ''))
+  if (key !== current) return
+  oldestChange = page.items.at(-1)?.id
+  const list = $('#change-list')
+  if (!older) list.replaceChildren()
+  list.insertAdjacentHTML('beforeend', page.items.map(changeRow).join(''))
+  if (!list.children.length) list.append(node('p', 'Todavía no hay cambios. Aparecerán aquí al guardar algo en el panel.'))
+  $('#older-changes').hidden = !page.more
+}
+$('#older-changes').addEventListener('click', async event => {
+  event.currentTarget.disabled = true
+  try { await showChanges(true) }
+  catch (error) { notify(error.message, true) }
+  finally { $('#older-changes').disabled = false }
+})
 async function showPage() {
   const current = ++generation
   const filters = new FormData($('#search'))
@@ -257,7 +277,7 @@ $('#logout').addEventListener('click', () => {
   key = ''
   snapshot = undefined
   hideKey()
-  for (const id of ['#user-list', '#device-list', '#titles']) $(id).replaceChildren()
+  for (const id of ['#user-list', '#device-list', '#titles', '#change-list']) $(id).replaceChildren()
   $('#panel').hidden = true
   $('#logout').hidden = true
   $('#signin').hidden = false
