@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from tests.mailbox import Mailbox
 from xstream.main import create_app
 from xstream.store import digest
 
@@ -19,21 +20,29 @@ class FlyerTrial(TestCase):
         self.client = self.enterContext(TestClient(
             create_app(root / "missing", root / "state"), base_url="https://testserver"))
         self.store = self.client.app.state.store
-        self.credentials = {"username": "test_month", "password": "test-only-password"}
+        self.mail = Mailbox(self)
+        self.credentials = {"username": "test_month", "password": "tres palabras sueltas"}
 
     def register(self, **fields):
-        return self.client.post("/api/v1/accounts/register", json={**self.credentials, **fields})
+        return self.client.post("/api/v1/accounts/register", json={
+            **self.credentials, "email": "mes@example.com", **fields})
+
+    def verify(self, response):
+        self.assertEqual(response.status_code, 202, response.text)
+        return self.client.post("/api/v1/accounts/verify", json={
+            "ticket": response.json()["ticket"], "code": self.mail.code()})
 
     def test_normal_invalid_disabled(self):
         self.assertEqual(self.register(campaign="x"*15).status_code, 410)
         with patch.dict(os.environ, {"XSTREAM_FLYER_SHA256": ""}):
             self.assertEqual(self.register(campaign=self.offer).status_code, 410)
-        self.assertEqual(self.register().json()["state"], "pending_approval")
+        self.assertEqual(self.mail.sent, [])
+        self.assertEqual(self.verify(self.register()).status_code, 201)
+        self.assertEqual(self.client.get("/api/v1/accounts/me").json()["plan"], "Prueba gratis")
         self.assertEqual(self.register(campaign=self.offer).status_code, 409)
-        self.assertEqual(self.client.get("/api/v1/accounts/me").status_code, 401)
 
     def test_trial_is_exact_and_nonrenewable(self):
-        response = self.register(campaign=self.offer)
+        response = self.verify(self.register(campaign=self.offer))
         self.assertEqual(response.status_code, 201)
         until = response.json()["trialUntil"]
         self.assertLessEqual(abs(until - int(time.time()) - 2592000), 2)

@@ -4,7 +4,7 @@ import { detail, esc, icon, row } from './ui.js'
 const glyphs = { user: 'user-circle', subscription: 'crown', device: 'devices', title: 'film-strip', ticket: 'lifebuoy', session: 'sign-out' }
 const fields = {
   name: 'Nombre', enabled: 'Activo', plan: 'Plan', expires_on: 'Vence', user: 'Usuario', platform: 'Plataforma',
-  featured: 'Destacado', hidden: 'Oculto', reply: 'Respuesta',
+  featured: 'Destacado', hidden: 'Oculto', reply: 'Respuesta', hours: 'Horas de validez',
 }
 const day = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeZone: 'UTC' })
 const moment = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' })
@@ -18,7 +18,7 @@ export function describe({ action, label, before, after }) {
   const [thing, verb] = action.split('.')
   const only = ['enabled', 'closed'].includes(Object.keys(after).join())
   const text = {
-    user: verb === 'create' ? 'Añadió el usuario' : only ? (after.enabled ? 'Activó el usuario' : 'Desactivó el usuario') : 'Cambió el usuario',
+    user: verb === 'recovery' ? 'Creó un enlace de recuperación para' : verb === 'create' ? 'Añadió el usuario' : only ? (after.enabled ? 'Activó el usuario' : 'Desactivó el usuario') : 'Cambió el usuario',
     subscription: !before ? 'Dio una suscripción a' : only ? (after.enabled ? 'Activó la suscripción de' : 'Desactivó la suscripción de') : 'Cambió la suscripción de',
     device: verb === 'create' ? 'Vinculó el dispositivo' : after.enabled ? 'Restauró el acceso de' : 'Revocó el acceso de',
     title: 'Cambió el título',

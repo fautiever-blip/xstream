@@ -3,6 +3,7 @@ import { Avatar, Icon, Modal, useApp } from './ui'
 import { defaults, type Settings } from './catalog'
 import { canPlayHevc } from './hls'
 import { call } from './api'
+import { Recovery } from './Identity'
 import { version } from '../package.json'
 import './viewer.css'
 
@@ -300,7 +301,7 @@ function Welcome({ registered }: { registered: boolean }) {
     <>
       {registered && (
         <p role="status">
-          Cuenta creada. El administrador debe activar tu cuenta y tu plan antes de reproducir.
+          Cuenta creada. Tu prueba gratis ya está activa.
         </p>
       )}
       <div className="viewerSteps">
@@ -353,116 +354,6 @@ function Welcome({ registered }: { registered: boolean }) {
         )}
       </div>
     </>,
-  )
-}
-
-function Recovery() {
-  const [step, next] = useState(0)
-  const [email, setEmail] = useState('')
-  const [msg, say] = useState('')
-  return surface(
-    'Acceso · Simulación',
-    ['Recuperar contraseña', 'Verifica tu correo', 'Nueva contraseña', 'Verificación completada'][
-      step
-    ],
-    [
-      'Usa un correo de ejemplo. No se enviará ningún mensaje.',
-      'Código de prueba para ' + email + ' · 123456',
-      'Usa una contraseña de ejemplo de al menos 8 caracteres.',
-      'La prueba terminó. Tu contraseña real sigue igual.',
-    ][step],
-    step === 3 ? (
-      <a href="#/acceso" className="btn primary">
-        Volver al acceso
-      </a>
-    ) : (
-      <form
-        className="viewerForm viewerPanel"
-        key={step}
-        onSubmit={(e) => {
-          e.preventDefault()
-          const data = new FormData(e.currentTarget)
-          if (step === 1 && data.get('otp') !== '123456')
-            return say('Código incorrecto. Prueba con 123456.')
-          if (step === 2 && data.get('password') !== data.get('repeat'))
-            return say('Las contraseñas no coinciden.')
-          say('')
-          next(step + 1)
-        }}
-      >
-        {step === 0 ? (
-          <label>
-            Correo electrónico
-            <input
-              required
-              type="email"
-              autoComplete="off"
-              value={email}
-              placeholder="nombre@example.com"
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </label>
-        ) : step === 1 ? (
-          <label>
-            Código de seis dígitos
-            <input
-              name="otp"
-              inputMode="numeric"
-              autoComplete="off"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              required
-              placeholder="000000"
-            />
-          </label>
-        ) : (
-          <>
-            <label>
-              Contraseña de prueba
-              <input
-                name="password"
-                autoComplete="new-password"
-                type="password"
-                required
-                minLength={8}
-              />
-            </label>
-            <label>
-              Confirmar contraseña
-              <input
-                name="repeat"
-                autoComplete="new-password"
-                type="password"
-                required
-                minLength={8}
-              />
-            </label>
-          </>
-        )}
-        {msg && <p role="status">{msg}</p>}
-        <button className="btn primary">
-          {['Continuar', 'Verificar código', 'Simular cambio'][step]}
-        </button>
-        {step === 1 && (
-          <button type="button" onClick={() => say('Código de prueba renovado · 123456')}>
-            Reenviar código
-          </button>
-        )}
-        {step ? (
-          <button
-            type="button"
-            onClick={() => {
-              say('')
-              next(step - 1)
-            }}
-          >
-            Atrás
-          </button>
-        ) : (
-          <a href="#/acceso">Volver al acceso</a>
-        )}
-      </form>
-    ),
   )
 }
 
@@ -542,7 +433,7 @@ export function Viewer({ route, slug, done }: { route: string; slug?: string; do
   const [device, disconnect] = useState('')
   if (route === 'perfiles') return <Profiles done={done} />
   if (route === 'bienvenida') return <Welcome registered={slug === 'registro'} />
-  if (route === 'recuperar') return <Recovery />
+  if (route === 'recuperar') return <Recovery key={slug} link={slug} />
   if (route === 'diagnostico') return <Diagnostics />
   if (route === 'limite')
     return surface(

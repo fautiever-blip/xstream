@@ -388,6 +388,7 @@ export default function App() {
             mantenimiento: 'Mantenimiento',
             limite: 'Límite de pantallas',
             cuenta: 'Mi cuenta',
+            seguridad: 'Seguridad', acceso: 'Iniciar sesión', registro: 'Crear cuenta',
             pago: 'Revisar pago', planes: 'Planes', ajustes: 'Preferencias de TV', avisos: 'Avisos', pedidos: 'Pedidos',
             marca: 'Marca',
             titulo: 'Detalles',
@@ -561,7 +562,7 @@ export default function App() {
               />
             </AccountLink>
           ) : [
-              'cuenta', 'planes', 'pago', 'ajustes', 'avisos', 'pedidos',
+              'cuenta', 'seguridad', 'planes', 'pago', 'ajustes', 'avisos', 'pedidos',
               'vincular',
               'acceso',
               'registro',

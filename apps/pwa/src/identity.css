@@ -107,6 +107,7 @@
   color: var(--red);
 }
 .idPanel .idSwitch {
+  text-align: center;
   color: var(--fg);
   font-weight: 650;
 }
@@ -193,6 +194,34 @@
   border: 3px solid white;
   border-radius: 9px;
   box-shadow: 0 0 0 90px #09090b80;
+}
+.idPanel .idCode {
+  font: 650 24px/1.2 var(--title);
+  letter-spacing: 0.24em;
+}
+.idPanel .idCode::placeholder {
+  opacity: 0.35;
+}
+.idPanel .idQr {
+  width: min(100%, 232px);
+  height: auto;
+  border-radius: 8px;
+  justify-self: center;
+}
+.idPanel code {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.idSpare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 18px;
+  list-style: none;
+  background: #0e0e11;
+  border-radius: 8px;
+  font: 600 16px/1.4 ui-monospace, monospace;
 }
 @media (max-width: 760px) {
   .identity {

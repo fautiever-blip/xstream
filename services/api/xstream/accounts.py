@@ -40,20 +40,6 @@ CREATE TABLE IF NOT EXISTS auth_limits(
 router = APIRouter(prefix="/api/v1")
 
 
-class Login(BaseModel):
-    username: Annotated[str, Field(min_length=3, max_length=32, pattern=r"^[a-zA-Z0-9_.-]+$")]
-    password: Annotated[str, Field(min_length=8, max_length=128)]
-
-
-class Registration(Login):
-    campaign: Annotated[str, Field(min_length=15, max_length=15, pattern=r"^[a-zA-Z0-9_-]+$")] | None = None
-
-
-class PasswordUpdate(BaseModel):
-    current: Annotated[str, Field(min_length=8, max_length=128)]
-    new: Annotated[str, Field(min_length=12, max_length=128)]
-
-
 class PairPoll(BaseModel):
     claim: Annotated[str, Field(min_length=40, max_length=64)]
 
@@ -111,20 +97,21 @@ class Attempts:
             self._counts.pop(key, None)
 
 
-def limit_in_memory(request, group, maximum):
+def limit_in_memory(request, group, maximum, who=None):
     """Límite sin escribir en disco, para lo que se pide a menudo y no protege cuentas ni claves.
     Reiniciar la API pone la cuenta a cero."""
-    if request.app.state.attempts.add(group + ":" + client_ip(request)) > maximum:
+    if request.app.state.attempts.add(group + ":" + (who or client_ip(request))) > maximum:
         raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
 
 
-def limit(request, group, maximum):
+def limit(request, group, maximum, who=None):
     """Límite de accesos, claves y altas. Cuenta también en la base: reiniciar no regala intentos.
+    Cuenta por dirección, o por ``who`` si se indica.
 
     Quien ya agotó el cupo no pasa de la primera línea, así que insistir no escribe nada."""
-    limit_in_memory(request, group, maximum)
+    limit_in_memory(request, group, maximum, who)
     window = int(time.time()) // WINDOW
-    key = group + ":" + client_ip(request)
+    key = group + ":" + (who or client_ip(request))
     with request.app.state.store.db(revokes=False) as conn:
         conn.execute("DELETE FROM auth_limits WHERE window < ?", (window - 2,))
         row = conn.execute(
@@ -138,41 +125,12 @@ def limit(request, group, maximum):
         raise HTTPException(429, "Demasiados intentos. Espera unos minutos.")
 
 
-def forgive(request, group):
-    """Olvida los intentos de esta dirección: ha demostrado quién es."""
-    key = group + ":" + client_ip(request)
+def forgive(request, group, who=None):
+    """Olvida los intentos: ha demostrado quién es."""
+    key = group + ":" + (who or client_ip(request))
     request.app.state.attempts.forget(key)
     with request.app.state.store.db(revokes=False) as conn:
         conn.execute("DELETE FROM auth_limits WHERE scope=?", (key,))
-
-
-@router.post("/accounts/register")
-def register(data: Registration, request: Request):
-    limit(request, "register", 5)
-    if len(data.password) < 10:
-        raise HTTPException(422, "Usa al menos 10 caracteres")
-    trial = data.campaign is not None
-    if trial:
-        expected = os.getenv("XSTREAM_FLYER_SHA256", "")
-        if not expected or not secrets.compare_digest(digest(data.campaign), expected):
-            raise HTTPException(410, "La promoción no está disponible. Vuelve a escanear el QR.")
-        if account_context(request):
-            raise HTTPException(409, "La prueba está disponible solo al crear una cuenta nueva.")
-    hashed = hash_password(data.password)
-    with request.app.state.store.db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        if conn.execute("SELECT 1 FROM account_logins WHERE username=?", (data.username,)).fetchone():
-            raise HTTPException(409, "Ese nombre ya está registrado")
-        uid = conn.execute("INSERT INTO users(name,enabled) VALUES(?,?)", (data.username, trial)).lastrowid
-        conn.execute("INSERT INTO account_logins VALUES(?,?,?)", (data.username, uid, hashed))
-        if trial:
-            now = int(time.time())
-            end = now + 30 * 86400
-            conn.execute("INSERT INTO flyer_trials(user_id,started_at,ends_at) VALUES(?,?,?)", (uid, now, end))
-            conn.execute("""INSERT INTO subscriptions(user_id,plan,expires_on)
-                            VALUES(?, 'Individual', date(?, 'unixepoch'))""", (uid, end))
-            return signed_in_response(conn, uid, data.username, now, end)
-    return no_store({"state": "pending_approval"}, 201)
 
 
 COOKIE = "__Host-xstream"
@@ -202,6 +160,7 @@ def account_context(request, require_plan=False):
     with store.db() as conn:
         row = conn.execute("""
             SELECT a.token_hash,a.user_id,l.username,s.plan,s.expires_on,s.trial_until,c.seen,
+                EXISTS(SELECT 1 FROM account_emails e WHERE e.user_id=u.id) AS has_email,
                 COALESCE(s.enabled=1 AND (s.expires_on IS NULL OR s.expires_on>=date('now')),0) AS entitled
             FROM account_sessions a
             LEFT JOIN session_use c ON c.token_hash=a.token_hash
@@ -225,7 +184,8 @@ def current_account(request: Request):
     if account is None:
         raise HTTPException(401, "Inicia sesión en Xstream")
     return no_store({"username": account["username"], "entitled": bool(account["entitled"]),
-                     "plan": account["plan"], "expires": account["expires_on"], "trialUntil": account["trial_until"]})
+                     "plan": account["plan"], "expires": account["expires_on"], "trialUntil": account["trial_until"],
+                     "email": bool(account["has_email"])})
 
 
 @router.get("/accounts/settings")
@@ -246,63 +206,6 @@ def logout(request: Request):
             conn.execute("DELETE FROM account_sessions WHERE token_hash=?", (digest(token),))
     response = no_store({"state": "signed_out"})
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-    return response
-
-
-@router.post("/accounts/password")
-def change_password(data: PasswordUpdate, request: Request):
-    account = account_context(request)
-    if not account:
-        raise HTTPException(401, "Inicia sesión en Xstream")
-    if data.current == data.new:
-        raise HTTPException(422, "Elige una clave nueva")
-    limit(request, "password", 8)
-    with request.app.state.store.db() as conn:
-        saved = conn.execute("SELECT password_hash FROM account_logins WHERE user_id=?", (account["user_id"],)).fetchone()[0]
-    wrong = HTTPException(401, "La contraseña actual no coincide")
-    if not secrets.compare_digest(hash_password(data.current, bytes.fromhex(saved.split(":")[0])), saved):
-        raise wrong
-    hashed = hash_password(data.new)
-    with request.app.state.store.db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        # Si otra petición la cambió mientras tanto, la que se ha comprobado ya no es la actual.
-        if not conn.execute("UPDATE account_logins SET password_hash=? WHERE user_id=? AND password_hash=?",
-                            (hashed, account["user_id"], saved)).rowcount:
-            raise wrong
-        conn.execute("DELETE FROM account_sessions WHERE user_id=?", (account["user_id"],))
-        conn.execute("DELETE FROM roku_links WHERE user_id=?", (account["user_id"],))
-        conn.execute("UPDATE devices SET enabled=0, token_expires=0 WHERE user_id=?", (account["user_id"],))
-    response = no_store({"state": "password_changed"})
-    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-    return response
-
-
-@router.post("/accounts/login")
-def login(data: Login, request: Request):
-    limit(request, "account", 12)
-    store = request.app.state.store
-    now = int(time.time())
-    with store.db() as conn:
-        row = conn.execute(
-            """SELECT u.id,u.enabled,a.password_hash FROM account_logins a
-               JOIN users u ON u.id=a.user_id WHERE a.username=?""", (data.username,),
-        ).fetchone()
-        salt = bytes.fromhex(row["password_hash"].split(":")[0]) if row else bytes(16)
-        candidate = hash_password(data.password, salt)
-        if not row or not secrets.compare_digest(candidate, row["password_hash"]):
-            raise HTTPException(401, "Usuario o clave incorrectos")
-        if not row["enabled"]:
-            raise HTTPException(403, "La cuenta está pendiente de activación")
-        return signed_in_response(conn, row["id"], data.username, now)
-
-
-def signed_in_response(conn, uid, username, now, trial_until=None):
-    value = secrets.token_urlsafe(32)
-    conn.execute("DELETE FROM account_sessions WHERE expires<?", (now,))
-    conn.execute("INSERT INTO account_sessions VALUES(?,?,?)", (digest(value), uid, now + SESSION_TTL))
-    response = no_store({"username": username, "state": "trial", "trialUntil": trial_until}, 201) if trial_until else no_store({"username": username})
-    response.set_cookie(COOKIE, value, max_age=SESSION_TTL, path="/",
-                        secure=True, httponly=True, samesite="lax")
     return response
 
 

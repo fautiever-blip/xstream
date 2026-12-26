@@ -26,16 +26,12 @@
     </section>
     <section class="panel" aria-live="polite">
       <p id="checking">Comprobando tu cuenta…</p>
-      <form id="signup" hidden method="post">
+      <div id="signup" hidden>
         <h2>Crea tu cuenta</h2>
-        <p>30 días del plan Individual para cuentas nuevas. Sin tarjeta ni renovación automática.</p>
-        <label>Usuario<input required name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="32" pattern="[a-zA-Z0-9_.\-]+" placeholder="Elige tu usuario" title="De 3 a 32 letras sin acentos, números, guiones o puntos"></label>
-        <label>Contraseña<input required name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" placeholder="Al menos 10 caracteres"></label>
-        <label>Confirma tu contraseña<input required name="confirm" type="password" autocomplete="new-password" minlength="10" maxlength="128" placeholder="Repite tu contraseña"></label>
-        <p role="alert" id="error" hidden></p>
-        <button class="primary">Activar mis 30 días gratis</button>
+        <p>30 días del plan Individual para cuentas nuevas. Sin tarjeta ni renovación automática. Te enviaremos un código para confirmar tu correo.</p>
+        <a class="primary" id="start" href="/#/registro">Activar mis 30 días gratis</a>
         <a href="/#/acceso">Ya tengo cuenta</a>
-      </form>
+      </div>
       <div id="result" hidden>
         <h2 id="title"></h2>
         <p id="message"></p>

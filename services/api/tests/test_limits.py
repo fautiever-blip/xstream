@@ -10,6 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from tests.mailbox import Mailbox
 from xstream import accounts
 from xstream.main import create_app
 from xstream.store import Store, digest
@@ -189,15 +190,17 @@ class Contention(TestCase):
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute("ROLLBACK")
         calls = self.hooked(free)
-        self.assertEqual(self.post("accounts/register", {"username": "new", "password": self.password}).status_code, 201)
+        Mailbox(self)
+        self.assertEqual(self.post("accounts/register", {
+            "username": "new", "email": "new@example.com", "password": "tres palabras sueltas"}).status_code, 202)
         self.assertEqual(len(calls), 1)
         for kind in ("pin", "unlock", "pin"):  # Crearlo, usarlo y quitarlo.
             self.assertEqual(self.change(kind, "1234").status_code, 200)
         self.assertEqual(len(calls), 4)
-        body = {"current": self.password, "new": "another-test-password"}
+        body = {"current": self.password, "new": "otras palabras sueltas"}
         self.assertEqual(self.post("accounts/password", body).status_code, 200)
         self.assertEqual(len(calls), 6)
-        self.assertEqual(self.login("another-test-password"), 200)
+        self.assertEqual(self.login("otras palabras sueltas"), 200)
 
     def test_a_password_changed_meanwhile_is_not_overwritten(self):
         self.assertEqual(self.login(self.password), 200)
@@ -206,7 +209,7 @@ class Contention(TestCase):
             with self.other() as conn:
                 conn.execute("UPDATE account_logins SET password_hash='00:11'")
         self.hooked(change)
-        body = {"current": self.password, "new": "another-test-password"}
+        body = {"current": self.password, "new": "otras palabras sueltas"}
         self.assertEqual(self.post("accounts/password", body).status_code, 401)
         with self.other() as conn:
             self.assertEqual(conn.execute("SELECT password_hash FROM account_logins").fetchone()[0], "00:11")

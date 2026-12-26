@@ -1,12 +1,11 @@
 'use strict'
 const el = id => document.getElementById(id)
-const form = el('signup')
+const signup = el('signup')
 const campaign = () => location.hash.slice(1)
-const button = form.querySelector('button')
 const format = seconds => new Date(seconds * 1000).toLocaleString('es', { dateStyle: 'long', timeStyle: 'short' })
 
 function showResult(title, message, href = '/', label = 'Empezar a ver') {
-  el('checking').hidden = form.hidden = true
+  el('checking').hidden = signup.hidden = true
   el('title').textContent = title
   el('message').textContent = message
   el('next').href = href
@@ -27,7 +26,8 @@ async function checkAccount() {
         return
       }
       el('checking').hidden = el('result').hidden = true
-      form.hidden = false
+      el('start').href = '/#/registro/' + campaign()
+      signup.hidden = false
       return
     }
     if (!response.ok) throw Error()
@@ -43,43 +43,6 @@ async function checkAccount() {
   }
 }
 
-form.addEventListener('submit', async event => {
-  event.preventDefault()
-  if (button.disabled) return
-  const fields = new FormData(form)
-  const username = String(fields.get('username')).trim()
-  const password = fields.get('password')
-  const error = el('error')
-  error.hidden = true
-  if (password !== fields.get('confirm')) {
-    error.textContent = 'Las contraseñas no coinciden.'
-    error.hidden = false
-    return
-  }
-  button.disabled = true
-  button.textContent = 'Activando tu prueba…'
-  try {
-    const response = await fetch('/api/v1/accounts/register', {
-      method: 'POST', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, campaign: campaign() })
-    })
-    const data = await response.json()
-    if (!response.ok || data.state !== 'trial') {
-      error.textContent = typeof data.detail === 'string' ? data.detail : 'Revisa los datos del registro y vuelve a intentarlo.'
-      error.hidden = false
-      return
-    }
-    form.reset()
-    active(data.trialUntil)
-  } catch {
-    error.textContent = 'No pudimos confirmar la activación. Recarga esta página para comprobar tu cuenta.'
-    error.hidden = false
-  } finally {
-    button.disabled = false
-    button.textContent = 'Activar mis 30 días gratis'
-  }
-})
 window.addEventListener('pageshow', checkAccount)
 window.addEventListener('hashchange', checkAccount)
 

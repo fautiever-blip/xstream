@@ -24,8 +24,6 @@ class AccountsTest(TestCase):
                     return client.post(root + path, json=body, headers=headers)
                 denied = post("accounts/login", {"username": "user", "password": "incorrecta"})
                 assert denied.status_code == 401
-                assert post("accounts/register", {"username": "pendiente", "password": "separate-test-123"}).status_code == 201
-                assert post("accounts/login", {"username": "pendiente", "password": "separate-test-123"}).status_code == 403
                 assert post("accounts/login", {"username": "user", "password": "test-only-720"}).status_code == 200
                 pair = post("roku-links").json()
                 path = "roku-links/" + pair["code"]

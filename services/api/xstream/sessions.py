@@ -14,7 +14,7 @@ from .support import describe, opened
 WATCHING = 60
 
 
-def _public(token_hash):
+def public(token_hash):
     """Lo que ve el panel para señalar una sesión, sin enseñar su huella."""
     return digest(token_hash)[:20]
 
@@ -41,27 +41,27 @@ def watching(app, conn):
             "platform": row["platform"] or "web", "device": row["device"] or row["agent"], "user": row["user"],
             "title": title, "episode": episode, "live": bool(row["live"]), "codec": row["codec"],
             "since": row["expires"] - GRANT_TTL,
-            "session": row["web_session_hash"] and _public(row["web_session_hash"])})
+            "session": row["web_session_hash"] and public(row["web_session_hash"])})
     return list(found.values())
 
 
-def _open(conn):
+def listed(conn, user_id=None):
     return conn.execute("""
         SELECT a.token_hash, a.expires, u.name AS user, s.agent, s.seen FROM account_sessions a
         JOIN users u ON u.id=a.user_id LEFT JOIN session_use s ON s.token_hash=a.token_hash
-        WHERE a.expires>? ORDER BY COALESCE(s.seen,a.expires-?) DESC
-    """, (int(time.time()), SESSION_TTL)).fetchall()
+        WHERE a.expires>? AND a.user_id=COALESCE(?,a.user_id) ORDER BY COALESCE(s.seen,a.expires-?) DESC
+    """, (int(time.time()), user_id, SESSION_TTL)).fetchall()
 
 
-def web(conn):
-    return [{"id": _public(r["token_hash"]), "user": r["user"], "agent": r["agent"], "seen": r["seen"],
-             "since": r["expires"] - SESSION_TTL} for r in _open(conn)]
+def web(conn, user_id=None):
+    return [{"id": public(r["token_hash"]), "user": r["user"], "agent": r["agent"], "seen": r["seen"],
+             "since": r["expires"] - SESSION_TTL} for r in listed(conn, user_id)]
 
 
 def close(conn, actor, key):
     """Cierra una sesión de la web. Sus permisos se borran con ella, así que corta también lo que esté viendo."""
     conn.execute("BEGIN IMMEDIATE")
-    row = next((r for r in _open(conn) if _public(r["token_hash"]) == key), None)
+    row = next((r for r in listed(conn) if public(r["token_hash"]) == key), None)
     if not row:
         raise HTTPException(404, "Esa sesión ya estaba cerrada")
     conn.execute("DELETE FROM account_sessions WHERE token_hash=?", (row["token_hash"],))

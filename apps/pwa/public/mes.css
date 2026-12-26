@@ -19,7 +19,7 @@ p{margin:0;color:#cbcbd3}
 .covers{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:30px;max-width:484px}
 .covers img{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px}
 .panel{background:#19191e;border:1px solid #ffffff15;border-top:4px solid #d60836;border-radius:19px;padding:34px;box-shadow:0 24px 70px #0006}
-form,#result{display:grid;gap:19px;font-size:16px}
+#signup,#result{display:grid;gap:19px;font-size:16px}
 h2{font-size:29px;letter-spacing:-.05em;line-height:1.2}
 label{font-size:15px;font-weight:700}
 input,.primary{width:100%;border-radius:10px;color:#fafafc;font:inherit;font-size:16px;min-height:50px}
@@ -41,6 +41,6 @@ button:disabled{opacity:.7;cursor:wait}
  .covers{display:none}
  .panel{padding:22px 19px}
  h2{font-size:24px}
- form,#result{gap:14px}
+ #signup,#result{gap:14px}
  input,.primary{min-height:46px}
 }

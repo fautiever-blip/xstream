@@ -30,7 +30,7 @@ from .store import Store, issue_device
 from .protected_media import issue_grant, router as media_router, schedule_preload, setup_media
 from .client_api import router as client_router
 from .packed import build, pack, packed_json
-from . import access, changes, library, quality, sessions, support, thumbs, tv_media
+from . import access, changes, identity, library, quality, sessions, support, thumbs, tv_media
 from .tv import router as tv_router, SCHEMA as TV_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -206,6 +206,8 @@ def create_app(db=CATALOG_DB, state_db=None):
         app.state.attempts = Attempts()
         app.state.thumbs = thumbs.open_thumbs(state_path)
         setup_accounts(app.state.store)
+        with app.state.store.db() as conn:
+            conn.executescript(identity.SCHEMA)
         setup_media(app.state.store)
         with app.state.store.db() as conn:
             conn.executescript(TV_SCHEMA)
@@ -286,6 +288,7 @@ def create_app(db=CATALOG_DB, state_db=None):
     app = FastAPI(title="Xstream", version="1.0.0", lifespan=lifespan)
 
     app.include_router(accounts_router)
+    app.include_router(identity.router)
     app.include_router(media_router)
     app.include_router(client_router)
     app.include_router(tv_router)
@@ -528,8 +531,11 @@ def create_app(db=CATALOG_DB, state_db=None):
         store = request.app.state.store
         with store.db() as conn:
             users = [dict(r) for r in conn.execute("""
-                SELECT u.id,u.name,u.enabled,s.plan,s.enabled AS subscribed,s.expires_on
-                FROM users u LEFT JOIN subscriptions s ON u.id=s.user_id ORDER BY u.id
+                SELECT u.id,u.name,u.enabled,s.plan,s.enabled AS subscribed,s.expires_on,e.email,
+                    COALESCE(t.confirmed,0) AS second_step, l.user_id IS NOT NULL AS web
+                FROM users u LEFT JOIN subscriptions s ON u.id=s.user_id
+                LEFT JOIN account_logins l ON l.user_id=u.id LEFT JOIN account_emails e ON e.user_id=u.id
+                LEFT JOIN account_totp t ON t.user_id=u.id ORDER BY u.id
             """)]
             devices = [dict(r) for r in conn.execute("""
                 SELECT id,user_id,name,platform,enabled,last_seen FROM devices ORDER BY id
@@ -608,6 +614,17 @@ def create_app(db=CATALOG_DB, state_db=None):
                 raise HTTPException(404, "Usuario no encontrado")
             conn.execute("UPDATE users SET name=?,enabled=? WHERE id=?", (data.name, data.enabled, key))
             changes.record(conn, actor, "user.update", key, old["name"], old, data.model_dump())
+
+    @app.post("/api/v1/admin/users/{key}/recovery")
+    def recovery(key: int, request: Request, actor: Actor):
+        with request.app.state.store.db(revokes=False) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            user = conn.execute("SELECT name FROM users WHERE id=?", (key,)).fetchone()
+            if not user:
+                raise HTTPException(404, "Usuario no encontrado")
+            url = identity.recovery_link(conn, key)
+            changes.record(conn, actor, "user.recovery", key, user["name"], None, {"hours": identity.LINK_SECONDS // 3600})
+        return JSONResponse({"url": url}, headers={"Cache-Control": "no-store"})
 
     @app.put("/api/v1/admin/users/{key}/subscription", status_code=204)
     def subscription(key: int, data: SubscriptionInput, request: Request, actor: Actor):

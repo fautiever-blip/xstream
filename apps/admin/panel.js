@@ -115,7 +115,27 @@ function userRow(user) {
     await refresh(true)
   })
   row.append(name, userLabel, saveAccount, plan, expires, planLabel, savePlan)
+  if (user.web) row.append(node('small', (user.email ?? 'Sin correo') + (user.second_step ? ' · Verificación en dos pasos' : ''), 'name'), recoveryButton(user))
   return row
+}
+function recoveryButton(user) {
+  const button = node('button', 'Crear enlace de recuperación', 'secondary')
+  button.type = 'button'
+  button.title = 'Para quien no puede recuperar la cuenta por correo'
+  button.addEventListener('click', async () => {
+    button.disabled = true
+    try {
+      const { url } = await request('admin/users/' + user.id + '/recovery', 'POST')
+      const field = input('text', 'Enlace de recuperación de ' + user.name, url)
+      field.readOnly = true
+      button.replaceWith(field, node('small', 'Pásaselo solo a su dueño: vale una vez durante 24 horas, cambia la contraseña y quita la verificación en dos pasos.'))
+      field.select()
+    } catch (error) {
+      notify(error.message, true)
+      button.disabled = false
+    }
+  })
+  return button
 }
 function deviceRow(device) {
   const row = node('div', undefined, 'row')

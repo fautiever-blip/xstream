@@ -94,8 +94,17 @@ http://:8088 {
 }
 
 https://ogcorps.com:8443 {
-	header X-Xstream-Origin-TLS enabled
+	header {
+		X-Xstream-Origin-TLS enabled
+		Strict-Transport-Security "max-age=15552000"
+		Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+	}
 	tls {$CREDENTIALS_DIRECTORY}/fullchain.pem {$CREDENTIALS_DIRECTORY}/privkey.pem
+	# La página del flyer usa las letras de la marca.
+	@fonts path /brand-assets/sora.woff2 /brand-assets/dm-sans.woff2
+	handle @fonts {
+		import platform_api
+	}
 	# El panel vive en su propio subdominio, detrás de Cloudflare Access.
 	@admin path /admin /admin/* /brand-assets /brand-assets/* /api/v1/admin /api/v1/admin/*
 	handle @admin {
@@ -112,6 +121,7 @@ https://admin.ogcorps.com:8443 {
 	header {
 		Cache-Control "no-store"
 		Content-Security-Policy "frame-ancestors 'none'"
+		Strict-Transport-Security "max-age=15552000"
 		Referrer-Policy "no-referrer"
 		X-Content-Type-Options nosniff
 		X-Robots-Tag "noindex, nofollow"

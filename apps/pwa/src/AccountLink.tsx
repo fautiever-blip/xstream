@@ -2,15 +2,15 @@ import {
   useState,
   useEffect,
   useRef,
-  type FormEvent,
   type ReactNode,
 } from 'react'
 import { Icon, Avatar, Loader } from './ui'
 import { call } from './api'
+import { EmailCode, EmailField, Notice, PasswordField, Security, useTask, type Held } from './Identity'
 import './identity.css'
 import { Membership, AccountSettings } from './Membership'
 
-export type Account = { username: string; entitled: boolean; plan?: string; expires?: string }
+export type Account = { username: string; entitled: boolean; plan?: string; expires?: string; email?: boolean }
 type TV = {
   id: number
   platform: string
@@ -191,12 +191,11 @@ export default function AccountLink({
   }, [section,plan])
   const [devices, list] = useState<TV[]>([])
   const [info, link] = useState<LinkInfo>()
-  const [notice, say] = useState('')
-  const [busy, wait] = useState(false)
+  const { busy, notice, say, perform } = useTask()
+  const [held, hold] = useState<Held | null>(null)
   const [mode, select] = useState(
     register ? 'register' : scan ? 'scan' : 'login',
   )
-  const [show, reveal] = useState(false)
   const [pending, confirm] = useState<number | null>(null)
   const [unavailable, failed] = useState(false)
   const generation = useRef(0)
@@ -253,38 +252,33 @@ export default function AccountLink({
   function change(v: string) {
     select(v)
     say('')
-    reveal(false)
+    hold(null)
     confirm(null)
   }
-  async function perform(action: () => Promise<void>) {
-    if (busy) return
-    wait(true)
-    say('')
-    try {
-      await action()
-    } catch (e) {
-      say(e instanceof Error ? e.message : 'Inténtalo de nuevo.')
-    } finally {
-      wait(false)
-    }
+  /** La promoción de un flyer llega en la dirección: #/registro/abcde… */
+  const campaign = section === 'registro' && /^[a-zA-Z0-9_-]{15}$/.test(plan) ? plan : undefined
+  async function entered() {
+    window.dispatchEvent(new Event('accountchange'))
+    await refresh()
+    if (mode !== 'scan') change('account')
   }
-  function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
-    const username = String(fields.get('username') || '').trim()
+    const field = (name: string) => String(fields.get(name) || '').trim()
     const password = String(fields.get('password') || '')
     perform(async () => {
-      if (mode === 'register' && password !== fields.get('confirm'))
-        throw Error('Las contraseñas no coinciden.')
-      if (mode === 'register') {
-        await call('accounts/register', { username, password })
-        change('pending')
-        location.hash='#/bienvenida/registro'
-      } else {
-        await call('accounts/login', { username, password })
-        window.dispatchEvent(new Event('accountchange'))
-        await refresh()
-        if (mode !== 'scan') change('account')
+      if (held) {
+        const confirming = held.state === 'verify'
+        await call('accounts/' + (confirming ? 'verify' : 'second-step'), { ticket: held.ticket, code: field('code') })
+        await entered()
+        if (confirming) location.hash = '#/bienvenida/registro'
+      } else if (mode === 'register')
+        hold(await call<Held>('accounts/register', { username: field('username'), email: field('email'), password, campaign }))
+      else {
+        const answer = await call<Partial<Held>>('accounts/login', { username: field('username'), password })
+        if (answer.ticket) hold(answer as Held)
+        else await entered()
       }
     })
   }
@@ -362,99 +356,103 @@ export default function AccountLink({
             </a>
           </>
         ) : !account ? (
-          mode === 'pending' ? (
-            <>
-              <Icon name="clock-counter-clockwise" size={50} />
-              <h2>Registro recibido</h2>
+          <>
+            <h2>
+              {held ? (held.state === 'verify' ? 'Confirma tu correo' : 'Verificación en dos pasos') : creating ? 'Crear cuenta' : 'Iniciar sesión'}
+            </h2>
+            {creating && !held && (
               <p>
-                El administrador debe activar tu cuenta y tu plan. Después
-                podrás iniciar sesión y vincular la TV.
+                {campaign
+                  ? '30 días del plan Individual para cuentas nuevas. Sin tarjeta ni renovación automática.'
+                  : 'Empieza con unos días de prueba gratis. Sin tarjeta.'}
               </p>
-              <button className="btn primary" onClick={() => change('login')}>
-                Volver al acceso
-              </button>
-            </>
-          ) : (
-            <>
-              <h2>{creating ? 'Crear cuenta' : 'Iniciar sesión'}</h2>
-              <form key={mode} onSubmit={submit}>
+            )}
+            {held && (
+              <p>
+                {held.state === 'verify'
+                  ? 'Te hemos enviado un código. Mira también en correo no deseado.'
+                  : 'Escribe el código de tu aplicación, o uno de los de reserva.'}
+              </p>
+            )}
+            <form key={mode + (held?.state || '')} onSubmit={submit}>
+              {held?.state === 'verify' ? (
+                <EmailCode held={held} say={say} />
+              ) : held ? (
                 <label>
-                  Usuario
+                  Código
                   <input
-                    name="username"
-                    autoCapitalize="none"
-                    autoComplete="username"
-                    pattern="[a-zA-Z0-9_.\-]{3,32}"
-                    title="De 3 a 32 letras, números, puntos, guiones o guiones bajos"
+                    name="code"
+                    className="idCode"
+                    autoComplete="one-time-code"
+                    minLength={6}
+                    maxLength={14}
                     required
-                    placeholder="Tu usuario"
-                    maxLength={32}
+                    autoFocus
+                    placeholder="000000"
                   />
                 </label>
-                <label>
-                  Contraseña
-                  <div className="secret">
+              ) : (
+                <>
+                  <label>
+                    {creating ? 'Usuario' : 'Usuario o correo'}
                     <input
-                      name="password"
+                      name="username"
+                      autoCapitalize="none"
+                      autoComplete="username"
+                      spellCheck={false}
+                      {...(creating && {
+                        pattern: '[a-zA-Z0-9_.\\-]{3,32}',
+                        title: 'De 3 a 32 letras, números, puntos, guiones o guiones bajos',
+                      })}
                       required
-                      minLength={creating ? 10 : 8}
-                      maxLength={128}
-                      type={show ? 'text' : 'password'}
-                      autoComplete={
-                        creating ? 'new-password' : 'current-password'
-                      }
-                      placeholder={
-                        creating ? 'Al menos 10 caracteres' : 'Tu contraseña'
-                      }
+                      maxLength={creating ? 32 : 254}
                     />
-                    <button
-                      type="button"
-                      onClick={() => reveal(!show)}
-                      aria-label={
-                        show ? 'Ocultar contraseña' : 'Ver contraseña'
-                      }
-                    >
-                      <Icon name={show ? 'eye-slash' : 'eye'} />
-                    </button>
-                  </div>
-                </label>
-                {creating && (
-                  <>
-                    <label>
-                      Confirmar contraseña
-                      <input
-                        type="password"
-                        required
-                        name="confirm"
-                        autoComplete="new-password"
-                      />
-                    </label>
-                    <small>
-                      El administrador activará tu cuenta y la suscripción.
-                    </small>
-                  </>
-                )}
-                {submitButton(creating ? 'Registrarme' : 'Entrar')}
-              </form>
-              {!creating&&<a className="idSwitch" href="#/recuperar">¿Olvidaste tu contraseña?</a>}
-              <a className="idSwitch" href="#/ayuda">Ayuda y configuración</a>
-              <button
-                disabled={busy}
-                className="idSwitch"
-                onClick={() => change(creating ? 'login' : 'register')}
-              >
-                {creating ? 'Ya tengo cuenta' : 'Crear una cuenta'}
+                  </label>
+                  {creating && <EmailField />}
+                  <PasswordField fresh={creating} />
+                </>
+              )}
+              {submitButton(held ? 'Continuar' : creating ? 'Crear cuenta' : 'Entrar')}
+            </form>
+            {held ? (
+              <button className="idSwitch" disabled={busy} onClick={() => hold(null)}>
+                Volver
               </button>
-            </>
-          )
+            ) : (
+              <>
+                {!creating && (
+                  <a className="idSwitch" href="#/recuperar">
+                    ¿Olvidaste tu contraseña?
+                  </a>
+                )}
+                <a className="idSwitch" href="#/ayuda">
+                  Ayuda y configuración
+                </a>
+                <button disabled={busy} className="idSwitch" onClick={() => change(creating ? 'login' : 'register')}>
+                  {creating ? 'Ya tengo cuenta' : 'Crear una cuenta'}
+                </button>
+              </>
+            )}
+          </>
+        ) : section === 'seguridad' ? (
+          <Security
+            signedOut={(text) => {
+              cachedAccount = null
+              setAccount(null)
+              window.dispatchEvent(new Event('accountchange'))
+              change('login')
+              say(text)
+            }}
+          />
         ) : !account.entitled ? (
           <>
             <h2>Plan pendiente</h2>
             <a className="btn primary" href="#/planes">Consultar planes</a>
             <p>
-              Hola, {account.username}. Contacta al administrador para activar
-              tu suscripción.
+              Hola, {account.username}. Tu prueba o tu plan terminó. Contacta al
+              administrador para activar tu suscripción.
             </p>
+            <a className="idSwitch" href="#/seguridad">Seguridad y sesiones</a>
             <button onClick={logout}>Cerrar sesión</button>
           </>
         ) : code ? (
@@ -482,53 +480,6 @@ export default function AccountLink({
           </>
         ) : mode === 'scan' ? (
           <Scanner exit={() => change('account')} />
-        ) : mode === 'password' ? (
-          <>
-            <h2>Cambiar contraseña</h2>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                const f = new FormData(e.currentTarget)
-                perform(async () => {
-                  await call('accounts/password', {
-                    current: f.get('current'),
-                    new: f.get('new'),
-                  })
-                  setAccount(null)
-                  window.dispatchEvent(new Event('accountchange'))
-                  change('login')
-                  say('Contraseña actualizada. Vuelve a iniciar sesión.')
-                })
-              }}
-            >
-              <label>
-                Contraseña actual
-                <input
-                  required
-                  type="password"
-                  name="current"
-                  autoComplete="current-password"
-                />
-              </label>
-              <label>
-                Nueva contraseña
-                <input
-                  required
-                  type="password"
-                  minLength={12}
-                  maxLength={128}
-                  placeholder="Mínimo 12 caracteres"
-                  name="new"
-                  autoComplete="new-password"
-                />
-              </label>
-              <small>
-                Se cerrarán las sesiones y se desconectarán los televisores.
-              </small>
-              {submitButton('Actualizar contraseña')}
-            </form>
-            <button onClick={() => change('account')}>Cancelar</button>
-          </>
         ) : mode === 'help' ? (
           <>
             <h2>Ayuda y comentarios</h2>
@@ -560,6 +511,11 @@ export default function AccountLink({
                 <small>{account.plan || 'Suscripción'} · Activa{account.expires && ' hasta ' + account.expires}</small>
               </div>
             </div>
+            {!account.email && (
+              <a className="idNotice" href="#/seguridad">
+                Añade tu correo para poder recuperar la cuenta si olvidas la contraseña.
+              </a>
+            )}
             <nav className="accountShortcuts" aria-label="Servicios de cuenta">
               {[['planes','crown','Membresía'],['pedidos','receipt','Pedidos'],['ajustes','shield-check','PIN y TV'],['avisos','bell','Avisos']].map(([url, icon, title]) =>
                 <a key={url} href={'#/'+url}><Icon name={icon} size={25}/>{title}</a>)}
@@ -608,9 +564,7 @@ export default function AccountLink({
               <a href="#/ayuda">Ayuda y configuración</a>
               <a href="#/diagnostico">Comprobar conexión</a>
               <a href="#/perfil">Editar perfil</a>
-              <button onClick={() => change('password')}>
-                Cambiar contraseña
-              </button>
+              <a href="#/seguridad">Seguridad y sesiones</a>
               <button onClick={() => change('help')}>Ayuda</button>
               <button disabled={busy} onClick={logout}>
                 Cerrar sesión
@@ -618,11 +572,7 @@ export default function AccountLink({
             </div>
           </>
         )}
-        {notice && (
-          <p className="idNotice" role="status">
-            {notice}
-          </p>
-        )}
+        <Notice text={notice} />
       </div>
     </section>
   )

@@ -41,6 +41,17 @@ Para autorizar o quitar a una persona, edita la política «Administradores de X
 
 «Soporte» reúne lo que envían los clientes con «Reportar problema» y «Ayuda y comentarios» en la web, y con «Reportar un problema» en la Ayuda de las teles. Las teles instaladas no necesitan actualizarse: esa pantalla la dibuja la API, que añade el último título que abrió cada una (nunca el del área privada). La respuesta llega como aviso en la web y en la tele.
 
+## Cuentas y correos
+
+El registro, la recuperación y el cambio de correo envían un código con [Resend](https://resend.com). En `/etc/xstream-platform/accounts.env`:
+
+- `XSTREAM_RESEND_KEY`: clave con permiso solo de envío para el dominio. Sin ella no se puede crear ni recuperar una cuenta por correo; entrar, sí.
+- `XSTREAM_MAIL_FROM`: remitente, por defecto `Xstream <cuentas@ogcorps.com>`. El dominio debe estar verificado en Resend con sus registros DNS.
+- `XSTREAM_MAIL_DAILY`: correos al día, por defecto 95. El plan gratuito de Resend admite 100.
+- `XSTREAM_TRIAL_DAYS`: días de prueba de una cuenta nueva, por defecto 7. El enlace del flyer sigue dando 30.
+
+Una cuenta existe solo después de confirmar el correo. Un código vale 15 minutos, cinco intentos y únicamente en el navegador que lo pidió. Cambiar o recuperar la contraseña cierra las sesiones y desvincula las teles. A quien no pueda usar su correo se le da un enlace de un solo uso desde Usuarios, que también quita la verificación en dos pasos. Los envíos fallidos salen en el registro del servicio como `[mail]`, sin la dirección.
+
 ## Versión 0.2
 
 La API ampliada escucha en loopback en 8091 bajo `xstream-platform-api-v02`. El proxy la usa para PWA y administración. La versión anterior en 8090 puede conservarse para revertir la actualización.
