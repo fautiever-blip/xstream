@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import io
 import socket
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -19,7 +20,8 @@ HEAD = b"HTTP/1.1 206 Partial Content\r\nContent-Length: %d\r\n\r\n" % len(BODY)
 class Stalled(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.plan, self.asked, self.closed, self.seen = [], 0, 0, []
-        server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
+        self.hushed = None
+        server = await asyncio.start_server(self.serve, "127.0.0.1", 0, backlog=500)
         self.addCleanup(server.close)
         origin = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
         for context in (
@@ -38,6 +40,8 @@ class Stalled(unittest.IsolatedAsyncioTestCase):
                 self.seen.append((request.split("/")[1], "Content-Auth: two" in request))
                 step = self.plan[self.asked] if self.asked < len(self.plan) else "ok"
                 self.asked += 1
+                if self.seen[-1][0] == self.hushed:
+                    step = "silent"
                 if step == "forbidden":
                     writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 elif step == "silent":
@@ -98,6 +102,15 @@ class Stalled(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(self.log.getvalue(), r"^\[cdn\] one\.example callado: 2 descargas, .*sirve two\.example\n$")
         await self.fetch("silent", "silent", "silent", backups=[OTHER])
         self.assertEqual([host for host, _ in self.seen], ["one.example", "two.example"] * 2)
+
+    @unittest.skipIf(sys.platform == "win32", "Windows no abre tantas conexiones locales de golpe")
+    async def test_many_silent_downloads_leave_room_for_the_other_cdn(self):
+        self.hushed = "one.example"
+        with contextlib.redirect_stdout(io.StringIO()):
+            async with asyncio.timeout(10):
+                bodies = await asyncio.gather(*(
+                    self.client.fetch_range(URL, {}, 0, len(BODY) - 1, 5.0, [OTHER]) for _ in range(150)))
+        self.assertEqual(set(bodies), {BODY})
 
     async def test_another_cdn_covers_an_error_at_once(self):
         self.assertEqual(await self.fetch("forbidden", backups=[OTHER]), BODY)

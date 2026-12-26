@@ -130,6 +130,8 @@ DEFAULT_UA = "xuper/50200"
 # proveedor tropiezan en momentos distintos, así que cada una se pide a uno diferente si lo hay.
 SILENCE = 2.0
 MAX_TRIES = 4
+# Con las 100 de aiohttp, las descargas calladas de 34 películas no dejaban sitio para pedir al otro CDN.
+MAX_CONNECTIONS = 500
 
 
 class MediaClient:
@@ -146,7 +148,7 @@ class MediaClient:
                 timeout=timeout,
                 auto_decompress=False,
                 trust_env=False,
-                connector=aiohttp.TCPConnector(socket_factory=public_socket),
+                connector=aiohttp.TCPConnector(limit=MAX_CONNECTIONS, socket_factory=public_socket),
                 cookie_jar=aiohttp.DummyCookieJar(),
             )
         return self._session
